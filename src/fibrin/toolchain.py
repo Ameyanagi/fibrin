@@ -24,10 +24,11 @@ print(json.dumps({
     'version': list(sys.version_info[:3]), 'platform': sys.platform,
     'machine': platform.machine(), 'wheel_platform': sysconfig.get_platform(),
     'include': sysconfig.get_path('include'), 'platinclude': sysconfig.get_path('platinclude'),
-    'venv': sys.prefix != sys.base_prefix, 'prefix': sys.prefix,
+    'venv': sys.prefix != sys.base_prefix, 'prefix': sys.prefix, 'base_prefix': sys.base_prefix,
     'config': {k: sysconfig.get_config_var(k) for k in (
         'EXT_SUFFIX', 'Py_GIL_DISABLED', 'LIBDIR', 'LIBPL', 'LDLIBRARY', 'LIBS',
-        'SYSLIBS', 'MACOSX_DEPLOYMENT_TARGET', 'PYTHONFRAMEWORK', 'SOABI'
+        'SYSLIBS', 'MACOSX_DEPLOYMENT_TARGET', 'PYTHONFRAMEWORK', 'SOABI',
+        'PYTHONFRAMEWORKPREFIX', 'PYTHONFRAMEWORKINSTALLDIR', 'VERSION', 'ABIFLAGS'
     )},
 }))
 """
@@ -121,6 +122,7 @@ class Target:
     platinclude: str
     venv: bool
     prefix: str
+    base_prefix: str
     config: dict
 
     @classmethod

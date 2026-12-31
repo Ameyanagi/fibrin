@@ -34,9 +34,24 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+        if: matrix.os != 'ubuntu-24.04-arm'
         with:
           version: '0.0.28'
           cache: 'false'
+      # The v0.0.28 release ships ARM64 binaries but its action only accepts
+      # Linux x86-64 and Apple Silicon. Verify the official asset directly.
+      - name: Install the Linux ARM64 toolchain
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          archive=blood-0.0.28-linux-arm64.tar.gz
+          toolchain="$HOME/.blood/toolchains/v0.0.28"
+          mkdir -p "$toolchain"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.28/$archive" -o "$archive"
+          echo "657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$toolchain"
+          echo "$toolchain" >> "$GITHUB_PATH"
+          "$toolchain/blood" --version
       - name: Install the package and test dependencies
         run: |
           python -m pip install -U pip

@@ -45,16 +45,30 @@ def _flags(target: Target) -> list[str]:
     dirs = [Path(x) for x in (config["LIBDIR"], config["LIBPL"]) if x]
     library = config["LDLIBRARY"] or ""
     flags = target.headers()
-    for directory in dirs:
-        candidate = directory / library
-        if library and candidate.is_file():
-            flags.extend([str(candidate), "-Xlinker", "-rpath", "-Xlinker", str(directory)])
+    candidates = [directory / library for directory in dirs if library]
+    if target.platform == "darwin":
+        # python.org, Homebrew and setup-python place the framework in
+        # different locations. Link the interpreter's actual versioned binary.
+        version = config["VERSION"]
+        abi = config.get("ABIFLAGS") or ""
+        framework = config.get("PYTHONFRAMEWORK")
+        candidates += [directory / f"libpython{version}{abi}.dylib" for directory in dirs]
+        if framework:
+            candidates.append(Path(target.base_prefix) / framework)
+            if config.get("PYTHONFRAMEWORKINSTALLDIR"):
+                candidates.append(Path(config["PYTHONFRAMEWORKINSTALLDIR"]) / framework)
+            for prefix in (config.get("PYTHONFRAMEWORKPREFIX"), "/Library/Frameworks"):
+                if prefix:
+                    candidates.append(
+                        Path(prefix) / f"{framework}.framework" / "Versions" / version / framework
+                    )
+    for candidate in candidates:
+        if candidate.is_file():
+            flags.extend([str(candidate), "-Xlinker", "-rpath", "-Xlinker", str(candidate.parent)])
             break
     else:
-        if target.platform == "darwin" and config.get("PYTHONFRAMEWORK"):
-            flags += ["-framework", config["PYTHONFRAMEWORK"]]
-        else:
-            raise FibrinError(f"cannot find {library or 'libpython'} for {target.executable}")
+        paths = ", ".join(str(p) for p in candidates)
+        raise FibrinError(f"cannot find libpython for {target.executable}. Checked {paths}")
     for field in ("LIBS", "SYSLIBS"):
         flags.extend(shlex.split(config.get(field) or ""))
     return flags
