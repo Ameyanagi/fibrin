@@ -65,7 +65,13 @@ fn methods(m: Module, owner: i64, name: str, statics: bool, mut out: str) {
 }
 
 fn properties(m: Module, tag: u64, mut out: str) {
+    out.push("static PyMemberDef members_$tag[] = {\n    FB_WEAKREF_MEMBER,\n")
+    if m.classes[tag].dynamic { out.push("    FB_DICT_MEMBER,\n") }
+    out.push("    {0}\n};\n")
     out.push("static PyGetSetDef properties_$tag[] = {\n")
+    if m.classes[tag].dynamic {
+        out.push("    {\"__dict__\", PyObject_GenericGetDict, PyObject_GenericSetDict, NULL, NULL},\n")
+    }
     for i in 0..m.functions.len() {
         let f = m.functions[i]
         if f.owner != tag.to_i64() || !f.is_getter() { continue }
@@ -89,7 +95,7 @@ fn emit_class(m: Module, tag: u64, mut out: str) {
     methods(m, tag.to_i64(), "statics_$tag", true, mut out)
     properties(m, tag, mut out)
     let slots = ""
-    let flags = "Py_TPFLAGS_DEFAULT"
+    let flags = "Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC"
     let doc = c_string(cls.doc)
     if cls.subclass { flags.push(" | Py_TPFLAGS_BASETYPE") }
     if m.find(tag, "__init__") is .Some(index) {
@@ -98,9 +104,22 @@ fn emit_class(m: Module, tag: u64, mut out: str) {
     } else { flags.push(" | Py_TPFLAGS_DISALLOW_INSTANTIATION") }
     protocols(m, tag, mut slots, mut out)
     out.push("static PyType_Slot slots_$tag[] = {\n$slots")
+    out.push("    {Py_tp_members, members_$tag},\n")
     out.push("    {Py_tp_methods, methods_$tag},\n    {Py_tp_getset, properties_$tag},\n")
+    out.push("    {Py_tp_traverse, fb_instance_traverse},\n    {Py_tp_clear, fb_instance_clear},\n")
     out.push("    {Py_tp_doc, $doc},\n    {Py_tp_dealloc, fb_instance_dealloc},\n    {0, NULL}\n};\n")
     out.push("static PyType_Spec type_$tag = {\n    \"${m.name}.${cls.name}\", sizeof(FbInstance), 0, $flags, slots_$tag\n};\n")
+}
+
+fn match_args(m: Module, tag: u64) -> str {
+    let .Some(index) = m.find(tag, "__init__") else { return "NULL" }
+    let ctor = m.functions[index]
+    if ctor.kind != "record" || m.find(tag, "__match_args__").is_some() { return "NULL" }
+    let names: Vec<str> = []
+    for p in ctor.args {
+        if p.kind == "pos" || p.kind == "normal" { names.push(p.name.clone()) }
+    }
+    c_string(std.text.join(names, " "))
 }
 
 fn module_tables(m: Module, mut out: str) {
@@ -109,11 +128,11 @@ fn module_tables(m: Module, mut out: str) {
         let cls = m.classes[i]
         let name = c_string(cls.name)
         if cls.kind == "class" {
-            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i, fb_create_$i},\n")
+            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i, fb_create_$i, ${match_args(m, i)}},\n")
         } else {
             let members = c_string(std.text.join(cls.members, " "))
             let as_int = cls.kind == "int_enum"
-            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL, NULL},\n")
+            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL, NULL, NULL},\n")
         }
     }
     out.push("    {0}\n};\nstatic const FbException exceptions[] = {\n")

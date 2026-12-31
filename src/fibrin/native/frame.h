@@ -18,6 +18,10 @@ typedef struct {
     uint64_t pool;
     atomic_bool busy;
     FbDrop drop;
+    /* An immutable tuple of (token, object) pairs, or NULL. */
+    PyObject *links;
+    PyObject *weakrefs;
+    PyObject *dict;
 } FbInstance;
 
 typedef struct {
@@ -49,6 +53,9 @@ typedef struct FbFrame {
     PyThreadState *detached;
     bool converting_operand;
     FbInstance *guard;
+    FbInstance *snapshot;
+    PyObject *borrowed_links;
+    PyObject *pending_links;
 } FbFrame;
 
 extern _Thread_local FbFrame *fb_frame;

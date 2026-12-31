@@ -9,7 +9,7 @@ def test_generated_stubs(core_wheel, tmp_path):
     (tmp_path / "use.py").write_text(
         """\
 from typing import assert_type
-from fibrin_probe import Countdown, Counter, Number, add, nested
+from fibrin_probe import Countdown, Counter, Number, Point, add, nested
 
 assert_type(add(3, right=4), int)
 assert_type(Counter(2).twice, int)
@@ -20,6 +20,9 @@ a = Number(3)
 a += Number(1)
 assert_type(a, Number)
 assert_type(a + a, Number)
+match Point(1, 2):
+    case Point(1, y):
+        assert_type(y, float)
 """,
         encoding="utf-8",
     )

@@ -11,6 +11,7 @@ pub struct Type {
     tag: i64
     read: bool
     write: bool
+    traced: bool
 }
 
 @derive(std.Json)
@@ -41,6 +42,12 @@ pub struct Function {
 }
 
 @derive(std.Json)
+pub struct TracedField {
+    name: str
+    ty: u64
+}
+
+@derive(std.Json)
 pub struct Class {
     symbol: str
     name: str
@@ -49,6 +56,8 @@ pub struct Class {
     members: Vec<str>
     subclass: bool
     frozen: bool
+    dynamic: bool
+    references: Vec<TracedField>
 }
 
 @derive(std.Json)

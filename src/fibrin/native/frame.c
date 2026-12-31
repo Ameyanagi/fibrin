@@ -43,6 +43,13 @@ FbRef fb_keep(PyObject *o) {
 PyObject *fb_lookup(FbRef ref) {
     FbFrame *f = fb_frame;
     if (!f || ref - f->base - 1 >= f->used) {
+        if (f && f->borrowed_links) {
+            PyObject *key = PyLong_FromUnsignedLongLong(ref);
+            if (!key) return NULL;
+            PyObject *value = PyDict_GetItemWithError(f->borrowed_links, key);
+            Py_DECREF(key);
+            if (value || PyErr_Occurred()) return value;
+        }
         PyErr_SetString(PyExc_ReferenceError, "Python object belongs to a different Fibrin call");
         return NULL;
     }
@@ -94,7 +101,10 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
     PyObject *type, *error, *tb;
     PyErr_Fetch(&type, &error, &tb);
     if (f->guard) atomic_store_explicit(&f->guard->busy, false, memory_order_release);
+    if (f->snapshot) atomic_store_explicit(&f->snapshot->busy, false, memory_order_release);
     fb_frame = f->parent;
+    Py_XDECREF(f->pending_links);
+    Py_XDECREF(f->borrowed_links);
     while (f->used)
         Py_DECREF(f->objects[--f->used]);
     if (f->objects != f->small) PyMem_Free(f->objects);

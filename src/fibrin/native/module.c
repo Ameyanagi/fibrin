@@ -89,6 +89,20 @@ static int add_static(PyObject *module, PyObject *type, PyMethodDef *def) {
     return rc;
 }
 
+static int add_match_args(PyObject *type, const char *names) {
+    PyObject *text = PyUnicode_FromString(names);
+    if (!text) return -1;
+    PyObject *parts = PyUnicode_Split(text, NULL, -1);
+    Py_DECREF(text);
+    if (!parts) return -1;
+    PyObject *args = PyList_AsTuple(parts);
+    Py_DECREF(parts);
+    if (!args) return -1;
+    int rc = PyObject_SetAttrString(type, "__match_args__", args);
+    Py_DECREF(args);
+    return rc;
+}
+
 int fb_module_exec(PyObject *m, const FbModule *module) {
     FbState *state = PyModule_GetState(m);
     if (!state) return -1;
@@ -117,6 +131,7 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
             }
         }
         if (PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
+        if (spec->match_args && add_match_args(type, spec->match_args) < 0) return -1;
         for (PyMethodDef *method = spec->statics; method && method->ml_name; method++)
             if (add_static(m, type, method) < 0) return -1;
     }

@@ -1,0 +1,42 @@
+namespace fibrin_probe
+
+/// @py(subclass, dict)
+pub struct Cell { value: py.Object }
+
+pub fn Cell.replace(mut cell: Cell, value: py.Object) -> py.Object {
+    let old = cell.value
+    cell.value = value
+    old
+}
+
+pub fn Cell.fail_update(mut cell: Cell, value: py.Object) fails { py.Error } {
+    cell.value = value
+    fail py.value_error("changed")
+}
+
+pub fn Cell.trap_update(mut cell: Cell, value: py.Object, divisor: i64) -> i64 {
+    cell.value = value
+    1 / divisor
+}
+
+pub fn copy_cell(cell: Cell) -> Cell { cell.clone() }
+pub fn cell_pair(a: Cell, b: Cell) -> (py.Object, py.Object) { (a.value, b.value) }
+
+pub struct Event {
+    priv callback: py.Object
+}
+
+pub fn Event.new(callback: py.Object) -> Event { Event { callback } }
+
+pub fn Event.__call__(e: Event, value: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    e.callback.call([value])?
+}
+
+pub struct Registry {
+    entries: Map<str, Vec<Option<(i64, py.Object)>>>
+    cell: Cell
+}
+
+pub fn Registry.clear(mut registry: Registry) {
+    registry.entries = Map.new()
+}

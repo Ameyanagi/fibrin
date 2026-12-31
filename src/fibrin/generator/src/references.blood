@@ -1,0 +1,57 @@
+namespace fibrin_gen
+
+// Keep only the tokens reachable from the new Blood value. This walk is
+// generated once per type. Classes containing no Python state skip it.
+priv fn trace_value(m: Module, index: u64, expr: str) -> str {
+    let t = m.types[index]
+    if !t.traced { return "" }
+    if t.kind == "py.Object" { return "refs.keep($expr)" }
+    if t.kind == "class" { return "fibrin_trace_class_${t.tag}($expr, mut refs)" }
+    "fibrin_trace_$index($expr, mut refs)"
+}
+
+priv fn trace_container(m: Module, t: Type, mut out: str) {
+    let children = t.children
+    if t.kind == "Option" || t.kind == "Result" {
+        let tag = if t.kind == "Option" { "Some" } else { "Ok" }
+        out.push("    if v is .$tag(item) { ${trace_value(m, children[0], "item")} }\n")
+    } else if t.kind == "Vec" || t.kind == "Set" {
+        let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
+        out.push("    for item in $items { ${trace_value(m, children[0], "item")} }\n")
+    } else if t.kind == "Map" {
+        out.push("    for k in v.keys_view() {\n")
+        if m.types[children[0]].traced { out.push("        ${trace_value(m, children[0], "k")}\n") }
+        if m.types[children[1]].traced {
+            let value = trace_value(m, children[1], "item")
+            out.push("        if v.get_view(k) is .Some(item) { $value }\n")
+        }
+        out.push("    }\n")
+    } else if t.kind == "tuple" {
+        for i in 0..children.len() {
+            let value = trace_value(m, children[i], "v.$i")
+            if !value.is_empty() { out.push("    $value\n") }
+        }
+    }
+}
+
+fn emit_visitors(m: Module, mut out: str) {
+    for tag in 0..m.classes.len() {
+        let cls = m.classes[tag]
+        if cls.references.is_empty() { continue }
+        out.push("\npriv fn fibrin_trace_class_$tag(v: ${cls.symbol}, mut refs: py.References) {\n")
+        for field in cls.references {
+            let value = trace_value(m, field.ty, "v.r#${field.name}")
+            out.push("    $value\n")
+        }
+        out.push("}\n")
+        out.push("\npriv fn fibrin_links_$tag(v: ${cls.symbol}) -> py.References {\n")
+        out.push("    let refs = py.References.new()\n    fibrin_trace_class_$tag(v, mut refs)\n    refs\n}\n")
+    }
+    for i in 0..m.types.len() {
+        let t = m.types[i]
+        if !t.traced || t.kind == "class" || t.kind == "py.Object" { continue }
+        out.push("\npriv fn fibrin_trace_$i(v: ${t.blood}, mut refs: py.References) {\n")
+        trace_container(m, t, mut out)
+        out.push("}\n")
+    }
+}

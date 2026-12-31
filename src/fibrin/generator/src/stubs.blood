@@ -88,6 +88,16 @@ fn stub_class(m: Module, tag: u64, mut out: str) {
     let start = out.len()
     if !cls.doc.is_empty() { out.push("    ${std.json.encode(cls.doc)}\n") }
     if cls.kind == "class" {
+        if m.find(tag, "__init__") is .Some(index) {
+            let ctor = m.functions[index]
+            if ctor.kind == "record" && m.find(tag, "__match_args__").is_none() {
+                let names = ""
+                for p in ctor.args {
+                    if p.kind == "pos" || p.kind == "normal" { names.push("${std.json.encode(p.name)}, ") }
+                }
+                out.push("    __match_args__ = ($names)\n")
+            }
+        }
         if m.find(tag, "__next__").is_some() && m.find(tag, "__iter__").is_none() {
             out.push("    def __iter__(self, /) -> Self: ...\n")
         }

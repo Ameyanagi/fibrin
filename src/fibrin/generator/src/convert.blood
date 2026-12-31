@@ -67,7 +67,10 @@ fn write_scalar(t: Type) -> str {
 fn write_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let children = t.children
-    if t.kind == "class" { return "py.instance($tag, v.clone())?" }
+    if t.kind == "class" {
+        if t.traced { return "py.instance($tag, v.clone(), fibrin_links_$tag(v))?" }
+        return "py.instance($tag, v.clone())?"
+    }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "let name = match v {\n"
         for member in m.classes[tag.to_u64()].members {

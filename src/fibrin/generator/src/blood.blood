@@ -105,7 +105,13 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
         out.push("    let instance = py.native_value<$owner>(obj, ${f.owner}, true)?\n")
         if f.receiver == "mut" {
             out.push("    let result = try fibrin_method_$index($args)\n")
-            out.push("    py.commit(obj, ${f.owner}, move instance)?\n    result?\n")
+            if m.classes[f.owner.to_u64()].references.is_empty() {
+                out.push("    py.commit(obj, ${f.owner}, move instance)?\n")
+            } else {
+                out.push("    let refs = fibrin_links_${f.owner}(instance)\n")
+                out.push("    py.commit(obj, ${f.owner}, move instance, refs)?\n")
+            }
+            out.push("    result?\n")
         } else { out.push("    fibrin_method_$index($args)?\n") }
     } else {
         emit_body(m, f, mut out)
@@ -124,6 +130,7 @@ fn blood_adapter(m: Module) -> str {
             break
         }
     }
+    emit_visitors(m, mut out)
     emit_conversions(m, mut out)
     for i in 0..m.functions.len() { emit_adapter(m, m.functions[i], i, mut out) }
     for i in 0..m.classes.len() {

@@ -34,6 +34,7 @@ class Type:
     tag: int = -1
     read: bool = False
     write: bool = False
+    traced: bool = False
 
 
 @dataclass
@@ -64,6 +65,12 @@ class Function:
 
 
 @dataclass
+class TracedField:
+    name: str
+    ty: int
+
+
+@dataclass
 class Class:
     symbol: str
     name: str
@@ -72,6 +79,8 @@ class Class:
     members: list[str] = field(default_factory=list)
     subclass: bool = False
     frozen: bool = False
+    dynamic: bool = False
+    references: list[TracedField] = field(default_factory=list)
 
 
 @dataclass
@@ -228,7 +237,7 @@ class Interface:
         self.mod.exceptions.append(ExceptionDef(name, base, doc))
 
     def add_type(self, item: dict, doc: str, opts: dict) -> None:
-        validate_options(opts, "frozen subclass int_enum", "exception")
+        validate_options(opts, "frozen subclass int_enum dict", "exception")
         symbol = item["name"].split(".")[-1]
         name = identifier(opts.get("name", python_name(symbol)))
         if "exception" in opts:
@@ -258,6 +267,7 @@ class Interface:
                 variants,
                 opts.get("subclass", False),
                 opts.get("frozen", False),
+                opts.get("dict", False),
             )
         )
 
@@ -339,6 +349,11 @@ class Interface:
         unit = self.resolve("()", write=True)
         for part in item.get("member_docs", []):
             field_name = part["name"]
+            if re.search(r"\bpy\.Buffer\b", part["ty"]):
+                raise FibrinError(
+                    f"{field_name}: py.Buffer only lives for one call. "
+                    "Store a py.Object and call .buffer() when needed"
+                )
             doc, opts = directives(part.get("doc", ""))
             validate_options(opts, "readonly")
             if field_name in private or opts.get("skip"):
@@ -381,6 +396,38 @@ class Interface:
                     owner,
                 )
             )
+
+    def trace_fields(self, structs: dict[str, list[dict]]) -> None:
+        """Follow stored handles through aggregates, including private fields.
+
+        Compute a fixed point so forward references and recursive types work.
+        Private Blood-only fields without any py.Object need no conversion.
+        """
+        roots = {"py.Object"}
+        fields: dict[str, dict[str, str]] = {}
+        while True:
+            before = len(roots)
+            for symbol, members in structs.items():
+                for member in members:
+                    ty = member["ty"]
+                    names = re.findall(r"(?:\w+\.)*\w+", ty)
+                    if any(self.local(name) in roots for name in names):
+                        fields.setdefault(symbol, {})[member["name"]] = ty
+                        roots.add(symbol)
+            if len(roots) == before:
+                break
+        for symbol, members_by_name in fields.items():
+            cls = self.mod.classes[self.class_ids[symbol]]
+            for name, ty in members_by_name.items():
+                try:
+                    index = self.resolve(ty)
+                except FibrinError as exc:
+                    raise FibrinError(f"cannot retain {symbol}.{name}: {exc}") from exc
+                cls.references.append(TracedField(name, index))
+        # Children are interned before their parent type. Class references
+        # have already been resolved above, independent of declaration order.
+        for t in self.mod.types:
+            t.traced = t.blood in roots or any(self.mod.types[i].traced for i in t.children)
 
     def add_function(self, item: dict, doc: str, opts: dict) -> None:
         validate_options(
@@ -530,6 +577,12 @@ class Interface:
         for (_, name), modes in self.properties.items():
             if "get" not in modes:
                 raise FibrinError(f"setter {name!r} needs a getter")
+        structs = {
+            item["name"].split(".")[-1]: item.get("member_docs", [])
+            for item, _, _ in pending
+            if item["kind"] == "struct" and item["name"].split(".")[-1] in self.class_ids
+        }
+        self.trace_fields(structs)
         if not (self.mod.functions or self.mod.classes or self.mod.exceptions):
             raise FibrinError(f"no public bindings found in namespace {self.mod.namespace}")
         return self.mod

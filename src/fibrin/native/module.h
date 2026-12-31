@@ -1,6 +1,19 @@
 #ifndef FIBRIN_MODULE_H
 #define FIBRIN_MODULE_H
 #include "frame.h"
+#include <stddef.h>
+#if PY_VERSION_HEX < 0x030c0000
+#include <structmember.h>
+#define Py_T_PYSSIZET T_PYSSIZET
+#define Py_READONLY READONLY
+#endif
+
+/* The 3.11 stable ABI predates managed weak references. These special
+ * members tell the type constructor where the two optional pointers live. */
+#define FB_WEAKREF_MEMBER                                                                          \
+    {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(FbInstance, weakrefs), Py_READONLY, NULL}
+#define FB_DICT_MEMBER                                                                             \
+    {"__dictoffset__", Py_T_PYSSIZET, offsetof(FbInstance, dict), Py_READONLY, NULL}
 
 typedef enum { FB_POS_ONLY, FB_NORMAL, FB_KW_ONLY, FB_VARARGS, FB_VARKW } FbKind;
 
@@ -26,6 +39,7 @@ typedef struct {
     bool int_enum;
     PyMethodDef *statics;
     FbCreate create;
+    const char *match_args;
 } FbTypeSpec;
 
 typedef struct {
@@ -50,6 +64,8 @@ typedef struct {
 } FbModule;
 
 void fb_instance_dealloc(PyObject *self);
+int fb_instance_traverse(PyObject *self, visitproc visit, void *arg);
+int fb_instance_clear(PyObject *self);
 int fb_module_exec(PyObject *m, const FbModule *module);
 int fb_module_traverse(PyObject *module, visitproc visit, void *arg);
 int fb_module_clear(PyObject *module);

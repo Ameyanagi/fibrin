@@ -67,9 +67,23 @@ pub fn apply(callback: py.Object, n: i64) -> py.Object needs { py.Python } fails
 }
 ```
 
-The generated wrapper converts arguments first, calls the Blood function, then converts its result. Python object handles belong to the current call. Fibrin releases them together on return, failure or trap. Use native fields for lasting class state. Accessing a handle after its call has ended raises `ReferenceError`.
+The generated wrapper converts arguments first, calls the Blood function, then converts its result. It releases temporary Python references on return, failure or trap. Store a `py.Object` in an exported struct to keep the Python object alive across calls. Fibrin tracks these references through private fields, other exported structs and supported containers. Untracked handles from a past call raise `ReferenceError`. A `py.Buffer` is a temporary view. Keep its owner as a `py.Object` and call `.buffer()` when you need a view.
 
 A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
+
+### Holding a Python callback
+
+```rust
+pub struct Event { priv callback: py.Object }
+
+pub fn Event.new(callback: py.Object) -> Event { Event { callback } }
+
+pub fn Event.__call__(e: Event, value: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    e.callback.call([value])?
+}
+```
+
+In Python, `event = Event(lambda x: x + 1)` keeps the function alive and `event(41)` returns `42`. When the callback refers back to the event, Python's cyclic garbage collector can reclaim both. Native classes support weak references. Add `/// @py(dict)` to the struct to allow extra Python attributes, or `/// @py(subclass)` to allow Python subclasses. The default record constructor supplies `__match_args__` for positional pattern matching.
 
 ### Operators and iteration
 

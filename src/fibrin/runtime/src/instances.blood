@@ -74,11 +74,19 @@ priv fn pool_id(tag: u64) -> u64 needs { Python } fails { Error } {
     id
 }
 
-pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T) -> Object needs { Python } fails { Error } {
+/// Generated field visitors collect just the Python objects in a class value.
+pub struct References {
+    priv tokens: Vec<u64> = []
+}
+
+pub fn References.new() -> References { References {} }
+pub fn References.keep(mut refs: References, o: Object) { refs.tokens.push(o.id) }
+
+pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T, refs: References = References {}) -> Object needs { Python } fails { Error } {
     let id = pool_id(tag)?
     let slot = insert(id, move v)
     if slot == 0 { fail runtime_error("invalid Blood class storage") }
-    let token = Python.instance(tag, slot)
+    let token = Python.instance(tag, slot, refs.tokens)
     if token == 0 {
         release_instance<T>(id, slot)
         fail capture()
@@ -93,13 +101,17 @@ pub fn native_value<T: std.Storable + std.Clone>(o: Object, tag: u64, guard: boo
     let id = pool_id(tag)?
     let slot = Python.native(o.id, tag, guard)
     if slot == 0 { fail capture() }
-    let .Some(value) = snapshot<T>(id, slot) else { fail runtime_error("stale native instance") }
-    value
+    let value = snapshot<T>(id, slot)
+    if !guard { Python.end_snapshot() }
+    let .Some(saved) = value else { fail runtime_error("stale native instance") }
+    saved
 }
 
-pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T) needs { Python } fails { Error } {
+pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T, refs: References = References {}) needs { Python } fails { Error } {
     let id = pool_id(tag)?
     let slot = Python.native(o.id, tag, true)
     if slot == 0 { fail capture() }
+    check(Python.prepare_links(refs.tokens))?
     if !update(id, slot, move value) { fail runtime_error("invalid native instance update") }
+    Python.commit_links()
 }
