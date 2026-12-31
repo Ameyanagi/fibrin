@@ -71,6 +71,24 @@ static int register_error(PyObject *m, const FbException *spec) {
     return rc;
 }
 
+static int add_static(PyObject *module, PyObject *type, PyMethodDef *def) {
+    PyObject *name = PyModule_GetNameObject(module);
+    if (!name) return -1;
+    PyObject *method = PyCFunction_NewEx(def, module, name);
+    Py_DECREF(name);
+    if (!method) return -1;
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    PyObject *decorator = builtins ? PyObject_GetAttrString(builtins, "staticmethod") : NULL;
+    Py_XDECREF(builtins);
+    PyObject *value = decorator ? PyObject_CallFunctionObjArgs(decorator, method, NULL) : NULL;
+    Py_XDECREF(decorator);
+    Py_DECREF(method);
+    if (!value) return -1;
+    int rc = PyObject_SetAttrString(type, def->ml_name, value);
+    Py_DECREF(value);
+    return rc;
+}
+
 int fb_module_exec(PyObject *m, const FbModule *module) {
     FbState *state = PyModule_GetState(m);
     if (!state) return -1;
@@ -91,11 +109,14 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
         if (!type) return -1;
         state->types[i] = (FbType){type, spec->drop};
         if (PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
+        for (PyMethodDef *method = spec->statics; method && method->ml_name; method++)
+            if (add_static(m, type, method) < 0) return -1;
     }
     for (const FbConstant *c = module->constants; c && c->name; c++) {
         PyObject *value = fb_invoke(c->call, m, NULL, NULL, NULL, NULL);
         if (!value) return -1;
-        int rc = PyModule_AddObjectRef(m, c->name, value);
+        int rc = c->owner < 0 ? PyModule_AddObjectRef(m, c->name, value)
+                              : PyObject_SetAttrString(state->types[c->owner].type, c->name, value);
         Py_DECREF(value);
         if (rc < 0) return -1;
     }

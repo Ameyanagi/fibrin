@@ -1,0 +1,113 @@
+namespace fibrin_gen
+
+// The compiler interface is resolved once. All three emitters use the same
+// argument ordering, type graph, documentation and Python names.
+@derive(std.Json)
+pub struct Type {
+    blood: str
+    kind: str
+    hint: str
+    children: Vec<u64>
+    tag: i64
+    read: bool
+    write: bool
+}
+
+@derive(std.Json)
+pub struct Param {
+    name: str
+    ty: u64
+    kind: str
+    mode: str
+    fallback: str
+    display: str
+}
+
+@derive(std.Json)
+pub struct Function {
+    symbol: str
+    name: str
+    kind: str
+    args: Vec<Param>
+    result: u64
+    owner: i64
+    receiver: str
+    failures: str
+    error: str
+    doc: str
+    nogil: bool
+    asyncio: bool
+    show_error: bool
+}
+
+@derive(std.Json)
+pub struct Class {
+    symbol: str
+    name: str
+    kind: str
+    doc: str
+    members: Vec<str>
+    subclass: bool
+    frozen: bool
+}
+
+@derive(std.Json)
+pub struct ExceptionDef {
+    name: str
+    base: str
+    doc: str
+}
+
+@derive(std.Json)
+pub struct Module {
+    name: str
+    @std.Json(rename: "namespace") ns: str
+    version: str
+    doc: str
+    types: Vec<Type>
+    classes: Vec<Class>
+    functions: Vec<Function>
+    exceptions: Vec<ExceptionDef>
+}
+
+fn Function.is_getter(f: Function) -> bool { f.kind == "get" || f.kind == "read_field" }
+fn Function.is_setter(f: Function) -> bool { f.kind == "set" || f.kind == "write_field" }
+fn Function.ctor(f: Function) -> bool { f.kind == "record" || f.kind == "constructor" }
+fn Function.borrowed(f: Function) -> bool { f.receiver == "read" || f.receiver == "mut" }
+
+fn Function.instance_method(f: Function) -> bool {
+    f.kind == "method" || f.is_getter() || f.is_setter()
+}
+
+fn Module.find(m: Module, tag: u64, name: str) -> Option<u64> {
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.owner == tag.to_i64() && f.name == name && !f.is_setter() { return .Some(i) }
+    }
+    .None
+}
+
+fn Module.leaf(m: Module) -> str {
+    let parts = m.name.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+// Quoting a UTF-8 string for a C11 string literal, using fixed-width octal
+// escapes so that adjacent digits never extend an escape sequence.
+fn c_string(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let byte = s.byte(i)
+        if byte == 34 { out.push("\\\"") }
+        else if byte == 92 { out.push("\\\\") }
+        else if byte == 10 { out.push("\\n") }
+        else if byte < 32 || byte >= 127 || byte == 63 {
+            out.push("\\")
+            out.push_byte(48 + (byte >> 6))
+            out.push_byte(48 + ((byte >> 3) & 7))
+            out.push_byte(48 + (byte & 7))
+        } else { out.push_byte(byte) }
+    }
+    out.push("\"")
+    out
+}

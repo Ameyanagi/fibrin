@@ -1,0 +1,237 @@
+"""Deterministic platform wheels, editable wheels and source distributions."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import gzip
+import hashlib
+import io
+import os
+import shutil
+import tarfile
+import tempfile
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import __version__
+from .compiler import Artifact, build_dir
+from .errors import FibrinError
+from .project import Project, contained, files, ignored
+from .toolchain import Target
+
+
+def _epoch() -> int:
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "0")
+    if not raw.isdecimal() or len(raw) > 10 or int(raw) > 0xFFFFFFFF:
+        raise FibrinError("SOURCE_DATE_EPOCH must be a nonnegative 32-bit integer")
+    return int(raw)
+
+
+@contextmanager
+def atomic_output(dest: Path) -> Iterator[Path]:
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".fibrin-") as staging:
+        temp = Path(staging) / dest.name
+        yield temp
+        temp.replace(dest)
+
+
+def _core_metadata(project: Project) -> bytes:
+    md = project.metadata
+    if md.auto_metadata_version == "2.1":
+        md.metadata_version = "2.2"
+    return bytes(md.as_rfc822())
+
+
+def metadata_files(project: Project, tag: str) -> dict[str, bytes]:
+    md = project.metadata
+    entries = md.entrypoints.copy()
+    if md.scripts:
+        entries["console_scripts"] = md.scripts
+    if md.gui_scripts:
+        entries["gui_scripts"] = md.gui_scripts
+    values = {
+        "METADATA": _core_metadata(project),
+        "WHEEL": (
+            f"Wheel-Version: 1.0\nGenerator: fibrin {__version__}\n"
+            f"Root-Is-Purelib: false\nTag: {tag}\n"
+        ).encode(),
+    }
+    if entries:
+        sections = []
+        for group, items in sorted(entries.items()):
+            lines = [f"[{group}]", *(f"{k} = {v}" for k, v in sorted(items.items()))]
+            sections.append("\n".join(lines))
+        values["entry_points.txt"] = ("\n\n".join(sections) + "\n").encode()
+    for file in md.license_files or []:
+        values["licenses/" + file.as_posix()] = contained(project.root, file).read_bytes()
+    return values
+
+
+def prepare_metadata(project: Project, target: Target, dest: Path) -> str:
+    for name, data in metadata_files(project, target.tag(project.abi3)).items():
+        path = dest / project.dist_info / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return project.dist_info
+
+
+def _wheel_contents(project: Project, artifact: Artifact) -> dict[str, Path | bytes]:
+    contents: dict[str, Path | bytes] = {}
+    for path in project.python_files:
+        relative = path.relative_to(project.python_source)
+        if relative.parts[0].endswith((".dist-info", ".data")) or path.suffix == ".pth":
+            raise FibrinError(f"unexpected file in python-source: {relative}")
+        contents[relative.as_posix()] = path
+    base = project.module_path
+    if (
+        base.with_suffix(".py").as_posix() in contents
+        or (base / "__init__.py").as_posix() in contents
+    ):
+        raise FibrinError(
+            f"Python code shadows native module {project.module!r}. Use a dotted module-name"
+        )
+    contents[(base.parent / artifact.extension.name).as_posix()] = artifact.extension
+    contents.setdefault(base.with_suffix(".pyi").as_posix(), artifact.stubs)
+    if len(base.parts) > 1:
+        contents.setdefault(base.parts[0] + "/py.typed", b"")
+    return contents
+
+
+def _editable(
+    project: Project, artifact: Artifact, contents: dict[str, Path | bytes]
+) -> dict[str, Path | bytes]:
+    # Shadow tree keeps generated binaries and stubs out of user packages. Python
+    # modules link back to source, including when an editor replaces a whole file.
+    root = contained(project.root, Path(".fibrin") / "editable" / artifact.tag)
+    root.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix="stage-") as tmp:
+        stage = Path(tmp)
+        for name, source in contents.items():
+            dest = stage / name
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            if isinstance(source, bytes):
+                dest.write_bytes(source)
+            elif source.is_relative_to(project.python_source):
+                dest.symlink_to(source)
+            else:
+                shutil.copyfile(source, dest)
+        if root.is_symlink():
+            raise FibrinError(f"unexpected symlink at editable build path {root}")
+        previous = stage / ".old"
+        root.rename(previous)
+        try:
+            stage.rename(root)
+        except BaseException:
+            previous.rename(root)
+            raise
+        shutil.rmtree(root / ".old")
+    if "\n" in str(root) or "\r" in str(root):
+        raise FibrinError("editable install paths cannot contain newlines")
+    return {f"{project.dist_name}.pth": (str(root) + "\n").encode()}
+
+
+def _zip(
+    dest: Path, project: Project, contents: dict[str, Path | bytes], metadata: dict[str, bytes]
+) -> None:
+    timestamp = time.gmtime(max(_epoch(), 315532800))[:6]
+    record = io.StringIO(newline="")
+    rows = csv.writer(record, lineterminator="\n")
+    with zipfile.ZipFile(dest, "w") as archive:
+
+        def put(name: str, data: bytes, *, track: bool = True) -> None:
+            item = zipfile.ZipInfo(name, date_time=timestamp)
+            item.create_system = 3
+            item.external_attr = 0o100644 << 16
+            archive.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            if track:
+                digest = (
+                    base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+                )
+                rows.writerow([name, f"sha256={digest}", len(data)])
+
+        for name, source in sorted(contents.items()):
+            put(name, source if isinstance(source, bytes) else source.read_bytes())
+        for name, data in sorted(metadata.items()):
+            if name != "RECORD":
+                put(project.dist_info + "/" + name, data)
+        last = project.dist_info + "/RECORD"
+        rows.writerow([last, "", ""])
+        put(last, record.getvalue().encode(), track=False)
+
+
+def wheel(
+    project: Project,
+    target: Target,
+    dest: Path,
+    *,
+    editable: bool = False,
+    metadata_directory: Path | None = None,
+    **build_options: bool,
+) -> Path:
+    with build_dir(project, **build_options) as build:
+        artifact = build.compile(target)
+        path = dest / f"{project.basename}-{artifact.tag}.whl"
+        metadata = metadata_files(project, artifact.tag)
+        if metadata_directory:
+            directory = metadata_directory.resolve()
+            if (directory / project.dist_info).is_dir():
+                directory /= project.dist_info
+            if not (directory / "METADATA").is_file():
+                raise FibrinError(f"prepared metadata is missing from {directory}")
+            for file in files(directory, directory):
+                metadata[file.relative_to(directory).as_posix()] = file.read_bytes()
+        contents = _wheel_contents(project, artifact)
+        if editable:
+            contents = _editable(project, artifact, contents)
+        with atomic_output(path) as temp:
+            _zip(temp, project, contents, metadata)
+        return path
+
+
+def _sources(p: Project) -> list[Path]:
+    paths = {p.root / "pyproject.toml", *p.sources, *p.python_files}
+    if p.manifest:
+        paths.add(p.manifest)
+        lock = p.manifest.with_name("package.lock")
+        if lock.is_file():
+            paths.add(lock)
+    md = p.metadata
+    if md.readme and md.readme.file:
+        paths.add(md.readme.file)
+    if md.license and not isinstance(md.license, str) and md.license.file:
+        paths.add(md.license.file)
+    for file in md.license_files or []:
+        paths.add(p.root / file)
+    for pattern in ("LICENSE*", "NOTICE*", "README*", *p.include):
+        for path in p.root.glob(pattern):
+            if ignored(path.relative_to(p.root)):
+                continue
+            for item in files(p.root, path):
+                if item.suffix not in (".pyc", ".pyo", ".so", ".a", ".o", ".whl"):
+                    paths.add(item)
+    return sorted(contained(p.root, path.relative_to(p.root)) for path in paths)
+
+
+def sdist(project: Project, dest: Path) -> Path:
+    path = dest / (project.basename + ".tar.gz")
+    epoch = _epoch()
+    content = {p.relative_to(project.root).as_posix(): p.read_bytes() for p in _sources(project)}
+    content["PKG-INFO"] = _core_metadata(project)
+    with (
+        atomic_output(path) as temp,
+        temp.open("wb") as stream,
+        gzip.GzipFile(fileobj=stream, filename="", mode="wb", mtime=epoch) as zipped,
+        tarfile.open(fileobj=zipped, mode="w", format=tarfile.PAX_FORMAT) as archive,
+    ):
+        for name, data in sorted(content.items()):
+            info = tarfile.TarInfo(project.basename + "/" + name)
+            info.size = len(data)
+            info.mtime = epoch
+            info.mode = 0o644
+            archive.addfile(info, io.BytesIO(data))
+    return path

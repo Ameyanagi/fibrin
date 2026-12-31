@@ -1,0 +1,7 @@
+Package {
+    name: "fibrin_gen"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "fibrin_gen.main"
+    caps: [.Stdio, .Fs, .Env]
+}

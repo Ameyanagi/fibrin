@@ -1,0 +1,65 @@
+name: Native bindings
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, python: '3.11'}
+          - {os: ubuntu-24.04, python: '3.14'}
+          - {os: ubuntu-24.04, python: '3.15'}
+          - {os: ubuntu-24.04-arm, python: '3.13'}
+          - {os: macos-15, python: '3.14'}
+    env:
+      BLOOD_JOBS: '2'
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+        with:
+          version: '0.0.28'
+          cache: 'false'
+      - name: Install the package and test dependencies
+        run: |
+          python -m pip install -U pip
+          python -m pip install '.[test]'
+          fibrin doctor
+      - name: Check the Blood runtime and generator
+        run: |
+          (cd src/fibrin/runtime && blood check && blood lint)
+          (cd src/fibrin/generator && blood check && blood lint)
+      - name: Test native bindings
+        run: |
+          PYTHONMALLOC=debug python -X dev -m pytest -q
+          fibrin test examples/hello
+          fibrin run examples/embed.blood -- Ada
+      - name: Build from an sdist and verify the stable ABI
+        run: |
+          python -m build --no-isolation -o dist examples/hello
+          abi3audit --strict -v dist/*.whl
+          python -m pip install dist/*.whl
+          python -I -c 'import hello; assert hello.Counter(40).increment(2) == 42'
+      - name: Check Python frontend
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+          mypy src/fibrin

@@ -1,0 +1,9 @@
+namespace fibrin_gen
+
+fn protocols(m: Module, tag: u64, mut slots: str, mut out: str) {
+    if m.find(tag, "__call__") is .Some(i) { slots.push("    {Py_tp_call, wrap_$i},\n") }
+    if m.find(tag, "__len__") is .Some(i) {
+        out.push("static Py_ssize_t len_$i(PyObject *self) { return fb_length(wrap_$i(self, NULL, NULL)); }\n")
+        slots.push("    {Py_sq_length, len_$i},\n    {Py_mp_length, len_$i},\n")
+    }
+}

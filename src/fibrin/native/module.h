@@ -24,6 +24,7 @@ typedef struct {
     const char *members;
     const char *doc;
     bool int_enum;
+    PyMethodDef *statics;
 } FbTypeSpec;
 
 typedef struct {
@@ -35,6 +36,7 @@ typedef struct {
 typedef struct {
     const char *name;
     const FbCall *call;
+    int owner;
 } FbConstant;
 
 typedef struct {

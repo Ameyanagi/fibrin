@@ -1,0 +1,105 @@
+"""Create small, runnable projects without overwriting existing code."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from packaging.utils import InvalidName, canonicalize_name
+
+from .errors import FibrinError
+from .project import contained
+from .signatures import identifier
+
+BUILD_SYSTEM = """[build-system]
+requires = ["fibrin @ git+https://github.com/Ameyanagi/fibrin.git@main"]
+build-backend = "fibrin.backend"
+"""
+
+
+def create(path: Path, *, name: str | None = None, mixed: bool = False, init: bool = False) -> Path:
+    path = path.resolve()
+    if path.exists() and (not path.is_dir() or not init):
+        raise FibrinError(f"{path} already exists. Use 'fibrin init' inside an existing directory")
+    name = name or path.name
+    try:
+        package = identifier(
+            canonicalize_name(name, validate=True).replace("-", "_"), "package name"
+        )
+    except InvalidName as exc:
+        raise FibrinError(f"invalid project name {name!r}") from exc
+    if package in ("py", "std", "fibrin_gen"):
+        raise FibrinError(f"choose a name other than the reserved namespace {package!r}")
+    module = f"{package}._native" if mixed else package
+    project = f"""{BUILD_SYSTEM}
+[project]
+name = "{name}"
+version = "0.1.0"
+description = "A native Python extension written in Blood"
+readme = "README.md"
+requires-python = ">=3.11"
+"""
+    if mixed:
+        project += f'\n[tool.fibrin]\nmodule-name = "{module}"\n'
+    source = f"""namespace {package}
+
+/// Return the sum of two integers.
+pub fn add(a: i64, b: i64) -> i64 {{ a + b }}
+"""
+    readme = f"""# {name}
+
+This Python module is written in Blood and built with [Fibrin](https://github.com/Ameyanagi/fibrin).
+
+Run \x60fibrin test\x60 to compile the extension and run the tests. Use \x60fibrin develop\x60
+inside a virtual environment after editing the Blood code. To build a release
+wheel and a source archive, run \x60fibrin build --release --sdist\x60.
+
+\x60\x60\x60python
+from {package} import add
+
+assert add(19, 23) == 42
+\x60\x60\x60
+"""
+    tests = f"""import unittest
+
+from {package} import add
+
+
+class AddTests(unittest.TestCase):
+    def test_sum(self):
+        self.assertEqual(add(19, 23), 42)
+
+    def test_overflow(self):
+        with self.assertRaises(OverflowError):
+            add(2**63 - 1, 1)
+"""
+    entries = {
+        "pyproject.toml": project,
+        "src/lib.blood": source,
+        "tests/test_add.py": tests,
+    }
+    if mixed:
+        entries[f"python/{package}/__init__.py"] = (
+            'from ._native import add as add\n\n__all__ = ["add"]\n'
+        )
+    for filename in entries:
+        dest = contained(path, Path(filename))
+        if dest.exists() or dest.is_symlink():
+            raise FibrinError(f"refusing to replace {dest}")
+        for parent in dest.parents:
+            if parent == path:
+                break
+            if parent.exists() and not parent.is_dir():
+                raise FibrinError(f"expected a directory at {parent}")
+    for filename, data in {
+        "README.md": readme,
+        ".gitignore": ".venv/\n.fibrin/\ndist/\n__pycache__/\n.pytest_cache/\n",
+    }.items():
+        dest = contained(path, Path(filename))
+        if not dest.exists() and not dest.is_symlink():
+            entries[filename] = data
+    for filename, text in entries.items():
+        dest = path / filename
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        with dest.open("x", encoding="utf-8") as out:
+            out.write(text)
+    return path

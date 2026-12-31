@@ -1,0 +1,5 @@
+namespace hello
+
+test "arithmetic is native Blood" {
+    assert add(19, 23) == 42
+}

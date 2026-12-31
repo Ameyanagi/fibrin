@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fibrin"
+version = "0.1.0a1"
+description = "Native Python extensions in Blood and Python embedding for Blood"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["packaging>=24.2", "pyproject-metadata>=0.10,<1"]
+keywords = ["blood", "python", "bindings", "native", "wheels"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Topic :: Software Development :: Build Tools",
+]
+
+[project.scripts]
+fibrin = "fibrin.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8", "build>=1.2", "abi3audit>=0.0.22", "ruff>=0.13", "mypy>=1.14"]
+
+[project.urls]
+Repository = "https://github.com/Ameyanagi/fibrin"
+Issues = "https://github.com/Ameyanagi/fibrin/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true
+include = ["fibrin", "fibrin.*"]
+
+[tool.setuptools.package-data]
+fibrin = [
+    "py.typed", "native/*.h", "native/*.c",
+    "runtime/package.blood", "runtime/src/*.blood",
+    "generator/package.blood", "generator/src/*.blood",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "SIM", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true

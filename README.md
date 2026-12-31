@@ -1,5 +1,120 @@
 # Fibrin
 
-Native Python extensions in [Blood](https://github.com/anomalyco/blood), and Python objects in Blood programs.
+Write a Python extension in [Blood](https://github.com/anomalyco/blood). Fibrin reads the compiler's public interface, generates bindings and type hints, and builds a native wheel. It can also embed Python in a standalone Blood program.
 
-Fibrin is under development. The goal is to turn ordinary typed Blood functions into Python modules with generated bindings, type hints and wheels. The initial target is Blood 0.0.28 and CPython 3.11 or newer on Linux.
+```rust
+namespace hello
+
+pub fn greet(name: str = "world") -> str { "Hello, $name!" }
+
+pub struct Counter { value: i64 }
+
+pub fn Counter.increment(mut counter: Counter, by: i64 = 1) -> i64 {
+    counter.value += by
+    counter.value
+}
+```
+
+```python
+from hello import Counter, greet
+
+assert greet() == "Hello, world!"
+assert Counter(40).increment(by=2) == 42
+```
+
+**Alpha.** Fibrin targets Blood 0.0.28 and CPython 3.11+. Blood is pre-alpha and its compiler interface can change. Fibrin implements a growing set of [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) workflows. See [current coverage](#current-coverage) before adopting it.
+
+## Try it
+
+Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer, Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
+
+```sh
+blood toolchain install 0.0.28
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
+fibrin doctor
+fibrin new demo
+cd demo
+fibrin test
+fibrin develop
+python -c 'import demo; print(demo.add(19, 23))'
+fibrin build --release --sdist
+```
+
+The last command writes a native wheel and a source archive under `dist/`. The wheel contains the compiled module and a generated `.pyi` file. Users installing the wheel do not need Blood, Fibrin or Clang.
+
+For the exact example above, clone this repository, install it with `python -m pip install .`, then run `fibrin develop examples/hello`. Browse [its source](examples/hello/src/hello.blood) and [Python tests](examples/hello/tests/test_hello.py).
+
+## Bindings
+
+Use ordinary public functions in the configured namespace. Keep helpers private or attach `/// @py(skip)`. The optional directives are documentation comments understood by Fibrin. Blood still checks the original declarations.
+
+```rust
+/// Raise an ordinary Python exception on invalid input.
+pub fn positive(value: i64) -> i64 fails { py.Error } {
+    if value < 1 { fail py.value_error("expected a positive integer") }
+    value
+}
+
+/// Explicit Python signature and GIL release for a pure calculation.
+/// @py(nogil, signature="(left, /, right=1)")
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+
+/// Call a Python function and propagate its original exception.
+pub fn apply(callback: py.Object, n: i64) -> py.Object needs { py.Python } fails { py.Error } {
+    callback.call([py.int(n)?])?
+}
+```
+
+The generated wrapper converts arguments first, calls the Blood function, then converts its result. Python object handles belong to the current call. Fibrin releases them together on return, failure or trap. Use native fields for lasting class state. Accessing a handle after its call has ended raises `ReferenceError`.
+
+A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
+
+## Embed Python
+
+```sh
+fibrin run examples/embed.blood -- Ada
+fibrin embed examples/embed.blood -o greet
+./greet Ada
+```
+
+The [program](examples/embed.blood) imports Python modules and calls functions from Blood. The executable links to the selected CPython installation, which must remain available on the host. Use `-i /path/to/venv/bin/python` to choose the interpreter.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `fibrin new NAME [--mixed]` | Create a standalone module or a mixed Python and Blood package |
+| `fibrin init [PATH]` | Add a project to an existing directory without replacing source files |
+| `fibrin check` | Verify the generated Blood and stub syntax |
+| `fibrin stubgen` | Write Python type hints to disk |
+| `fibrin test` | Run pytest or unittest against a freshly built wheel |
+| `fibrin develop` | Install into a virtual environment. Rerun after Blood changes |
+| `fibrin build -r --sdist` | Build an optimized wheel and source archive |
+| `fibrin sdist` | Create only the source distribution |
+| `fibrin publish --dry-run` | Build release artifacts locally and run Twine checks when available |
+| `fibrin run` and `fibrin embed` | Run or compile a program embedding Python |
+| `fibrin doctor` | Inspect interpreter, headers and compilers |
+
+The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects currently reference Fibrin's Git branch for isolated builds. Pin a tested commit for reproducible builds.
+
+## Current coverage
+
+- Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, fieldless enums, structs, and dynamic Python objects.
+- Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
+- CPython's 3.11 stable ABI by default on standard builds. Use `--no-abi3` for an interpreter-specific extension. Free-threaded interpreters currently use version-specific wheels and enable the GIL on import.
+- Native builds only. Linux wheels carry a local platform tag and need a portability audit before distribution on PyPI. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage are outside this first implementation.
+
+## Development
+
+```sh
+python -m pip install -e '.[test]'
+python -m pytest
+ruff check src tests
+mypy src/fibrin
+(cd src/fibrin/runtime && blood check && blood lint)
+(cd src/fibrin/generator && blood check && blood lint)
+```
+
+The [Blood runtime](src/fibrin/runtime/src) provides the object API. The [Blood generator](src/fibrin/generator/src) emits the typed adapters, CPython registration tables and stubs. The [C support code](src/fibrin/native) owns CPython references and call frames. The Python frontend reads Blood's compiler metadata and implements Python packaging.

@@ -1,0 +1,112 @@
+namespace fibrin_probe
+
+pub const ANSWER: i64 = 42
+
+/// Add two numbers.
+/// @py(nogil, signature="(left, /, right=1)")
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+
+/// @py(asyncio, nogil)
+pub fn square(n: i64) -> i64 { n * n }
+
+pub fn greeting(name: str = "world") -> str { "Hello, $name" }
+pub fn echo(value: py.Object) -> py.Object { value }
+pub fn binary(value: [u8]) -> Vec<u8> { value.to_vec() }
+pub fn signed(n: i8) -> i8 { n }
+pub fn unsigned(n: u64) -> u64 { n }
+pub fn narrow(n: f32) -> f32 { n }
+pub fn boolean(v: bool) -> bool { v }
+pub fn nothing() {}
+
+pub fn nested(values: Vec<Option<(i32, str)>>) -> Vec<Option<(i32, str)>> {
+    values.clone()
+}
+
+pub fn dictionary(items: Map<str, Vec<i64>>) -> Map<str, Vec<i64>> {
+    items.clone()
+}
+
+pub fn unique(values: Set<str>) -> Set<str> { values.clone() }
+
+/// @py(signature="(first, *rest, scale=2, **named)")
+pub fn collect(first: i64, rest: Vec<i64>, scale: i64, named: Map<str, i64>) -> i64 {
+    let n = first
+    for v in rest { n += v }
+    for k in named.keys_view() { n += named.get(k) ?? 0 }
+    n * scale
+}
+
+pub fn dispatch(callback: py.Object, x: i64) -> py.Object needs { py.Python } fails { py.Error } {
+    callback.call([py.int(x)?])?
+}
+
+pub fn callback_kwargs(callback: py.Object, name: str) -> py.Object needs { py.Python } fails { py.Error } {
+    let kwargs = py.dict()?
+    kwargs.set(py.string("name")?, py.string(name)?)?
+    callback.call_kw([], kwargs)?
+}
+
+pub fn imports(x: f64) -> f64 needs { py.Python } fails { py.Error } {
+    py.import_module("math")?.method("sqrt", [py.float(x)?])?.as_f64()?
+}
+
+pub fn positive(x: i64) -> i64 fails { py.Error } {
+    if x < 1 { fail py.value_error("expected positive") }
+    x
+}
+
+/// @py(error="DomainError")
+pub fn checked(x: i64) -> Result<i64, str> {
+    if x == 0 { .Err("zero") } else { .Ok(x) }
+}
+
+pub fn probe_buffer(data: py.Buffer) -> (str, u64, bool, Vec<u64>, Vec<i64>) needs { py.Python } fails { py.Error } {
+    (data.format()?, data.nbytes()?, data.readonly()?, data.shape()?, data.strides()?)
+}
+
+pub fn patch(data: py.Buffer, offset: u64, value: u8) needs { py.Python } fails { py.Error } {
+    data.set(offset, value)?
+}
+
+pub enum Color { Red, Green, Blue }
+pub fn echo_color(c: Color) -> Color { c }
+
+/// A native class.
+/// @py(subclass)
+pub struct Counter { value: i64 }
+
+pub fn Counter.new(start: i64 = 0) -> Counter { Counter { value: start } }
+
+pub fn Counter.increment(mut c: Counter, by: i64 = 1) -> i64 {
+    c.value += by
+    c.value
+}
+
+/// @py(getter)
+pub fn Counter.get_twice(c: Counter) -> i64 { c.value * 2 }
+
+/// @py(setter)
+pub fn Counter.set_twice(mut c: Counter, n: i64) { c.value = n / 2 }
+
+pub fn Counter.plus(c: Counter, other: Counter) -> Counter {
+    Counter { value: c.value + other.value }
+}
+
+pub fn Counter.reenter(mut c: Counter, callback: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    c.value += 1
+    callback.call([])?
+}
+
+pub fn Counter.zero() -> Counter { Counter.new(0) }
+
+/// @py(classmethod)
+pub fn Counter.owner(cls: py.Object) -> py.Object { cls }
+
+/// @py(frozen)
+pub struct Point { x: f64, y: f64 }
+
+pub fn Point.norm(p: Point) -> f64 needs { py.Python } fails { py.Error } {
+    imports(p.x*p.x + p.y*p.y)?
+}
+
+pub fn identity(p: Point) -> Point { p.clone() }

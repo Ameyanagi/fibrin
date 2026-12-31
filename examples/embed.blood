@@ -1,0 +1,11 @@
+namespace embedding
+
+/// Run with: fibrin run examples/embed.blood -- Ada
+pub fn run() needs { py.Python } fails { py.Error } {
+    let sys = py.import_module("sys")?
+    let argv = sys.getattr("argv")?
+    let name = if argv.len()? > 1 { argv.at(1)?.as_str()? } else { "world" }
+    let math = py.import_module("math")?
+    let answer = math.method("isqrt", [py.int(1764)?])?.as_i64()?
+    let _ = py.builtin("print")?.call([py.string("Hello, $name! The answer is $answer.")?])?
+}

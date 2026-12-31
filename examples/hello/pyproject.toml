@@ -1,0 +1,14 @@
+[build-system]
+requires = ["fibrin @ git+https://github.com/Ameyanagi/fibrin.git@main"]
+build-backend = "fibrin.backend"
+
+[project]
+name = "hello-fibrin"
+version = "0.1.0"
+description = "An example of native Python bindings in Blood"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.fibrin]
+module-name = "hello"
+namespace = "hello"

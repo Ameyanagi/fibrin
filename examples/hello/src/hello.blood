@@ -1,0 +1,15 @@
+namespace hello
+
+/// Add two signed integers.
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+
+/// Greet someone, in any language.
+pub fn greet(name: str = "world") -> str { "Hello, $name!" }
+
+/// A counter with a writable Python property.
+pub struct Counter { value: i64 }
+
+pub fn Counter.increment(mut counter: Counter, by: i64 = 1) -> i64 {
+    counter.value += by
+    counter.value
+}

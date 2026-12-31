@@ -1,0 +1,244 @@
+"""Native toolchain discovery and isolated subprocesses for builds."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import FibrinError
+
+ROOT = Path(__file__).resolve().parent
+NATIVE = ROOT / "native"
+
+_PROBE = """
+import json, sys, sysconfig, platform
+print(json.dumps({
+    'executable': sys.executable, 'impl': sys.implementation.name,
+    'version': list(sys.version_info[:3]), 'platform': sys.platform,
+    'machine': platform.machine(), 'wheel_platform': sysconfig.get_platform(),
+    'include': sysconfig.get_path('include'), 'platinclude': sysconfig.get_path('platinclude'),
+    'venv': sys.prefix != sys.base_prefix, 'prefix': sys.prefix,
+    'config': {k: sysconfig.get_config_var(k) for k in (
+        'EXT_SUFFIX', 'Py_GIL_DISABLED', 'LIBDIR', 'LIBPL', 'LDLIBRARY', 'LIBS',
+        'SYSLIBS', 'MACOSX_DEPLOYMENT_TARGET', 'PYTHONFRAMEWORK', 'SOABI'
+    )},
+}))
+"""
+
+
+def run(
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    verbose: bool = False,
+    quiet: bool = False,
+) -> str:
+    if verbose:
+        print("+", shlex.join(command), file=sys.stderr, flush=True)
+    try:
+        p = subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        raise FibrinError(f"could not run {command[0]}: {exc}") from exc
+    if p.returncode:
+        details = p.stderr.strip()
+        try:
+            report = json.loads(p.stdout)
+        except ValueError:
+            report = {}
+        if isinstance(report, dict) and report.get("diagnostics"):
+            message = "\n".join(report["diagnostics"])
+        elif isinstance(report, dict) and report.get("message"):
+            message = report["message"]
+        else:
+            message = p.stdout.strip()
+        detail = "\n".join(s for s in [details, message] if s)
+        raise FibrinError(f"{Path(command[0]).name} exited with {p.returncode}\n{detail}")
+    if verbose:
+        if p.stderr:
+            print(p.stderr.rstrip(), file=sys.stderr)
+        if not quiet and p.stdout:
+            print(p.stdout.rstrip(), file=sys.stderr)
+    return p.stdout
+
+
+def executable(name: str, default: str, install: str) -> str:
+    requested = os.environ.get(name, default)
+    found = shutil.which(requested)
+    if not found:
+        raise FibrinError(f"{requested} was not found. {install} or set {name} to its path")
+    return os.path.abspath(found)
+
+
+def blood_executable() -> str:
+    return executable("BLOOD", "blood", "Install Blood from https://github.com/anomalyco/blood")
+
+
+def cc_command() -> list[str]:
+    command = shlex.split(os.environ.get("CC", "clang"))
+    if not command or not shutil.which(command[0]):
+        raise FibrinError("install Clang, or select a C11 compiler with CC")
+    command[0] = os.path.abspath(shutil.which(command[0]) or command[0])
+    return command
+
+
+def blood_env(version: str, offline: bool = False) -> dict[str, str]:
+    env = dict(os.environ)
+    env.setdefault("BLOOD_TOOLCHAIN", version)
+    env.setdefault("BLOOD_TOOLCHAIN_AUTO", "0")
+    env.setdefault("BLOOD_JOBS", "2")
+    env.setdefault("BLOOD_CPU", "generic")
+    if offline:
+        env["BLOOD_OFFLINE"] = "1"
+    return env
+
+
+@dataclass(frozen=True)
+class Target:
+    executable: str
+    impl: str
+    version: list[int]
+    platform: str
+    machine: str
+    wheel_platform: str
+    include: str
+    platinclude: str
+    venv: bool
+    prefix: str
+    config: dict
+
+    @classmethod
+    def detect(cls, python: str | None = None) -> Target:
+        exe = python or sys.executable
+        if exe.replace(".", "").isdigit():
+            exe = "python" + exe
+        target = cls(**json.loads(run([exe, "-I", "-c", _PROBE])))
+        if target.impl != "cpython" or target.version[:2] < [3, 11]:
+            raise FibrinError("this build requires CPython 3.11 or newer")
+        if target.platform not in ("linux", "darwin") or target.platform != sys.platform:
+            raise FibrinError("the Blood static-library target must be native Linux or macOS")
+        if target.machine != platform.machine() or target.machine not in (
+            "x86_64",
+            "aarch64",
+            "arm64",
+        ):
+            raise FibrinError(f"unsupported target architecture {target.machine!r}")
+        return target
+
+    @property
+    def free_threaded(self) -> bool:
+        return bool(self.config.get("Py_GIL_DISABLED"))
+
+    def use_abi3(self, setting: bool | None) -> bool:
+        if setting and self.free_threaded:
+            raise FibrinError(
+                "abi3 targets GIL CPython. Omit abi3 for a native free-threaded wheel"
+            )
+        return not self.free_threaded if setting is None else setting
+
+    def suffix(self, abi3: bool | None) -> str:
+        return ".abi3.so" if self.use_abi3(abi3) else self.config["EXT_SUFFIX"]
+
+    def tag(self, abi3: bool | None) -> str:
+        version = f"cp{self.version[0]}{self.version[1]}"
+        tag = (
+            "cp311-abi3"
+            if self.use_abi3(abi3)
+            else f"{version}-{version}{'t' if self.free_threaded else ''}"
+        )
+        plat = self.wheel_platform.replace("-", "_").replace(".", "_")
+        if self.platform == "darwin":
+            # Blood's runtime targets modern macOS. Never advertise an older
+            # Python build's deployment target or a universal2 binary.
+            plat = f"macosx_15_0_{self.machine}"
+        return f"{tag}-{plat}"
+
+    def headers(self) -> list[str]:
+        if not (Path(self.include) / "Python.h").exists():
+            raise FibrinError(
+                f"missing {self.include}/Python.h. Install the interpreter's development headers"
+            )
+        flags = ["-I" + d for d in dict.fromkeys([self.include, self.platinclude]) if d]
+        if self.platform == "darwin":
+            flags.append("-mmacosx-version-min=15.0")
+        return flags
+
+    def extension_flags(self, abi3: bool | None, leaf: str, work: Path, strip: bool) -> list[str]:
+        flags = self.headers()
+        if self.use_abi3(abi3):
+            flags.append("-DPy_LIMITED_API=0x030b0000")
+        if self.platform == "darwin":
+            flags += [
+                "-bundle",
+                "-undefined",
+                "dynamic_lookup",
+                f"-Wl,-exported_symbol,_PyInit_{leaf}",
+            ]
+            if strip:
+                flags.append("-Wl,-x")
+        else:
+            (work / "exports.map").write_text(
+                f"{{global: PyInit_{leaf}; local: *;}};\n", encoding="utf-8"
+            )
+            flags += ["-shared", "-Wl,--version-script=exports.map", "-Wl,-z,noexecstack"]
+            if strip:
+                flags.append("-s")
+        return flags
+
+
+def link(
+    work: Path,
+    target: Target,
+    output: Path,
+    flags: list[str],
+    *,
+    release: bool,
+    verbose: bool,
+    embed: bool = False,
+) -> None:
+    files = ["frame.c", "objects.c", "buffer.c", "classes.c"]
+    if embed:
+        files.append("embed.c")
+    else:
+        files += ["module.c", "call.c"]
+    command = [
+        *cc_command(),
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Wno-deprecated-declarations",
+        "-fPIC",
+        "-fvisibility=hidden",
+        "-O3" if release else "-O0",
+        "-I.",
+        "-I" + str(NATIVE),
+        *shlex.split(os.environ.get("CPPFLAGS", "")),
+        *shlex.split(os.environ.get("CFLAGS", "")),
+        *(str(NATIVE / f) for f in files),
+        *([] if embed else ["module.c"]),
+        "fibrin.a",
+        *flags,
+        *shlex.split(os.environ.get("LDFLAGS", "")),
+        "-lm",
+        "-pthread",
+        *(["-ldl"] if target.platform == "linux" else []),
+        "-o",
+        str(output),
+    ]
+    run(command, cwd=work, verbose=verbose)

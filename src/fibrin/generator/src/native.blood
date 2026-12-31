@@ -1,0 +1,146 @@
+namespace fibrin_gen
+
+fn arg_kind(kind: str) -> str {
+    if kind == "pos" { return "FB_POS_ONLY" }
+    if kind == "kw" { return "FB_KW_ONLY" }
+    if kind == "args" { return "FB_VARARGS" }
+    if kind == "kwargs" { return "FB_VARKW" }
+    "FB_NORMAL"
+}
+
+fn emit_call(m: Module, i: u64, mut out: str) {
+    let f = m.functions[i]
+    let params = if f.args.is_empty() { "NULL" } else { "args_$i" }
+    if !f.args.is_empty() {
+        out.push("static const FbParam args_$i[] = {\n")
+        for a in f.args {
+            out.push("    {${c_string(a.name)}, ${arg_kind(a.kind)}, ${a.fallback.is_empty()}},\n")
+        }
+        out.push("};\n")
+    }
+    out.push("static const FbCall call_$i = {${c_string(f.name)}, fb_export_$i, ${f.args.len()}, $params};\n")
+    if f.kind == "const" || f.kind == "init" { return }
+    if f.ctor() {
+        out.push("static PyObject *new_$i(PyTypeObject *cls, PyObject *args, PyObject *kwargs) {\n")
+        out.push("    return fb_invoke(&call_$i, fb_owner(cls, &definition), NULL, (PyObject *)cls, args, kwargs);\n}\n")
+        return
+    }
+    if f.is_getter() {
+        out.push("static PyObject *get_$i(PyObject *self, void *ctx) {\n")
+        out.push("    (void)ctx;\n    return fb_method(&call_$i, &definition, self, NULL, NULL);\n}\n")
+        return
+    }
+    if f.is_setter() {
+        out.push("static int set_$i(PyObject *self, PyObject *value, void *ctx) {\n")
+        out.push("    (void)ctx;\n    return fb_method_set(&call_$i, &definition, self, NULL, value);\n}\n")
+        return
+    }
+    let name = if f.asyncio { "sync_$i" } else { "wrap_$i" }
+    out.push("static PyObject *$name(PyObject *self, PyObject *args, PyObject *kwargs) {\n")
+    if f.kind == "method" {
+        out.push("    return fb_method(&call_$i, &definition, self, args, kwargs);\n")
+    } else if f.kind == "classmethod" {
+        out.push("    return fb_invoke(&call_$i, fb_owner((PyTypeObject *)self, &definition), self, NULL, args, kwargs);\n")
+    } else {
+        out.push("    return fb_invoke(&call_$i, self, NULL, NULL, args, kwargs);\n")
+    }
+    out.push("}\n")
+    if f.asyncio {
+        out.push("static PyMethodDef target_$i = FB_METHOD(${c_string(f.name)}, sync_$i, 0, NULL);\n")
+        out.push("static PyObject *wrap_$i(PyObject *self, PyObject *args, PyObject *kwargs) {\n")
+        out.push("    return fb_async(&target_$i, self, args, kwargs);\n}\n")
+    }
+}
+
+fn methods(m: Module, owner: i64, name: str, statics: bool, mut out: str) {
+    out.push("\nstatic PyMethodDef $name[] = {\n")
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.owner != owner || statics != (f.kind == "static") { continue }
+        if f.ctor() || f.is_getter() || f.is_setter() || f.kind == "const" || f.kind == "init" { continue }
+        let flags = if f.kind == "classmethod" { "METH_CLASS" } else { "0" }
+        out.push("    FB_METHOD(${c_string(f.name)}, wrap_$i, $flags, ${method_doc(m, f)}),\n")
+    }
+    out.push("    {0}\n};\n")
+}
+
+fn properties(m: Module, tag: u64, mut out: str) {
+    out.push("static PyGetSetDef properties_$tag[] = {\n")
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.owner != tag.to_i64() || !f.is_getter() { continue }
+        let setter = "NULL"
+        for j in 0..m.functions.len() {
+            let other = m.functions[j]
+            if other.owner == f.owner && other.name == f.name && other.is_setter() {
+                setter = "set_$j"
+                break
+            }
+        }
+        out.push("    {${c_string(f.name)}, get_$i, $setter, ${c_string(f.doc)}, NULL},\n")
+    }
+    out.push("    {0}\n};\n")
+}
+
+fn emit_class(m: Module, tag: u64, mut out: str) {
+    let cls = m.classes[tag]
+    if cls.kind != "class" { return }
+    methods(m, tag.to_i64(), "methods_$tag", false, mut out)
+    methods(m, tag.to_i64(), "statics_$tag", true, mut out)
+    properties(m, tag, mut out)
+    let slots = ""
+    let flags = "Py_TPFLAGS_DEFAULT"
+    let doc = c_string(cls.doc)
+    if cls.subclass { flags.push(" | Py_TPFLAGS_BASETYPE") }
+    if m.find(tag, "__init__") is .Some(index) {
+        slots.push("    {Py_tp_new, new_$index},\n")
+        doc = method_doc(m, m.functions[index])
+    } else { flags.push(" | Py_TPFLAGS_DISALLOW_INSTANTIATION") }
+    protocols(m, tag, mut slots, mut out)
+    out.push("static PyType_Slot slots_$tag[] = {\n$slots")
+    out.push("    {Py_tp_methods, methods_$tag},\n    {Py_tp_getset, properties_$tag},\n")
+    out.push("    {Py_tp_doc, $doc},\n    {Py_tp_dealloc, fb_instance_dealloc},\n    {0, NULL}\n};\n")
+    out.push("static PyType_Spec type_$tag = {\n    \"${m.name}.${cls.name}\", sizeof(FbInstance), 0, $flags, slots_$tag\n};\n")
+}
+
+fn module_tables(m: Module, mut out: str) {
+    out.push("\nstatic const FbTypeSpec types[] = {\n")
+    for i in 0..m.classes.len() {
+        let cls = m.classes[i]
+        let name = c_string(cls.name)
+        if cls.kind == "class" {
+            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i},\n")
+        } else {
+            let members = c_string(std.text.join(cls.members, " "))
+            let as_int = cls.kind == "int_enum"
+            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL},\n")
+        }
+    }
+    out.push("    {0}\n};\nstatic const FbException exceptions[] = {\n")
+    for exc in m.exceptions {
+        out.push("    {${c_string(exc.name)}, ${c_string(exc.base)}, ${c_string(exc.doc)}},\n")
+    }
+    out.push("    {0}\n};\nstatic const FbConstant constants[] = {\n")
+    let init = "NULL"
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.kind == "init" { init = "&call_$i" }
+        if f.kind == "const" { out.push("    {${c_string(f.name)}, &call_$i, ${f.owner}},\n") }
+    }
+    out.push("    {0}\n};\n")
+    out.push("static const FbModule spec = {types, ${m.classes.len()}, exceptions, constants, $init, ${c_string(m.version)}};\n")
+}
+
+fn native_adapter(m: Module) -> str {
+    let out = "/* Generated by Fibrin. */\n#include \"module.h\"\n\nstatic PyModuleDef definition;\n"
+    for i in 0..m.functions.len() { emit_call(m, i, mut out) }
+    for i in 0..m.classes.len() { emit_class(m, i, mut out) }
+    methods(m, -1, "methods", false, mut out)
+    module_tables(m, mut out)
+    out.push("\nstatic int exec_module(PyObject *module) { return fb_module_exec(module, &spec); }\n")
+    out.push("static PyModuleDef_Slot slots[] = {\n    {Py_mod_exec, exec_module},\n    {0, NULL}\n};\n")
+    out.push("static PyModuleDef definition = {\n    PyModuleDef_HEAD_INIT,\n    ${c_string(m.name)}, ${c_string(m.doc)}, sizeof(FbState), methods, slots,\n")
+    out.push("    fb_module_traverse, fb_module_clear, fb_module_free\n};\n")
+    out.push("PyMODINIT_FUNC PyInit_${m.leaf()}(void) { return PyModuleDef_Init(&definition); }\n")
+    out
+}

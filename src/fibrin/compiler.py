@@ -1,0 +1,215 @@
+"""Stage a Blood package, reflect public declarations, and link an extension."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .errors import FibrinError
+from .model import Interface, Module
+from .project import TOOLCHAIN, Project, cache_dir
+from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
+
+RUNTIME = ROOT / "runtime"
+GENERATOR = ROOT / "generator"
+
+
+def generator(verbose: bool = False) -> Path:
+    """Cache only Fibrin's generator, never executables provided by a project."""
+    compiler = blood_executable()
+    env = blood_env(TOOLCHAIN, offline=True)
+    key = hashlib.sha256()
+    key.update(run([compiler, "--version"], cwd=GENERATOR, env=env).encode())
+    for name in ("BLOOD_CPU", "BLOOD_TOOLCHAIN"):
+        key.update(env[name].encode())
+    for path in sorted(GENERATOR.rglob("*.blood")):
+        key.update(path.relative_to(GENERATOR).as_posix().encode())
+        key.update(path.read_bytes())
+    dest = cache_dir() / f"fibrin-gen-{key.hexdigest()[:24]}"
+    if not dest.is_file():
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix="generator-") as tmp:
+            temp = Path(tmp)
+            binary = temp / "fibrin-gen"
+            run(
+                [
+                    compiler,
+                    "--db",
+                    str(temp / "store"),
+                    "build",
+                    "fibrin_gen.main",
+                    "-o",
+                    str(binary),
+                ],
+                cwd=GENERATOR,
+                env=env,
+                verbose=verbose,
+            )
+            os.replace(binary, dest)
+    return dest
+
+
+@dataclass(frozen=True)
+class Artifact:
+    extension: Path
+    stubs: Path
+    spec: Module
+    tag: str
+
+
+@dataclass
+class Build:
+    project: Project
+    work: Path
+    verbose: bool = False
+    release: bool = True
+    strip: bool = False
+    offline: bool = False
+
+    @property
+    def package(self) -> Path:
+        return self.work / "package"
+
+    @property
+    def source(self) -> Path:
+        return self.package / "src"
+
+    def blood(self, *args: str, quiet: bool = False) -> str:
+        project = self.project
+        env = blood_env(project.toolchain, self.offline or not project.manifest)
+        return run(
+            [blood_executable(), "--db", str(self.work / "store"), *args],
+            cwd=self.package,
+            env=env,
+            verbose=self.verbose,
+            quiet=quiet,
+        )
+
+    def stage(self) -> None:
+        # Keep original sources and compiler stores out of the installed package.
+        p = self.project
+        self.source.mkdir(parents=True)
+        if p.manifest:
+            manifest = p.manifest.read_text(encoding="utf-8")
+            if not re.search(r"\bffi\s*:", manifest):
+                raise FibrinError(
+                    'add ffi: Ffi { symbols: ["fb_*"] } to the selected package.blood'
+                )
+            lock = p.manifest.with_name("package.lock")
+            if lock.is_file():
+                shutil.copyfile(lock, self.package / "package.lock")
+        else:
+            manifest = (
+                (RUNTIME / "package.blood")
+                .read_text(encoding="utf-8")
+                .replace(TOOLCHAIN, p.toolchain)
+            )
+        (self.package / "package.blood").write_text(manifest, encoding="utf-8")
+        shutil.copytree(RUNTIME / "src", self.source / "fibrin_runtime")
+        for original in p.sources:
+            relative = original.relative_to(p.source) if p.source.is_dir() else Path(original.name)
+            target = self.source / "user" / relative
+            target.parent.mkdir(exist_ok=True, parents=True)
+            text = original.read_text(encoding="utf-8")
+            if not re.search(r"(?m)^\s*namespace\s+", text):
+                text = f"namespace {p.namespace}\n" + text
+            target.write_text(text, encoding="utf-8")
+
+    def interface(self) -> Module:
+        p = self.project
+        report = json.loads(
+            self.blood(
+                "--json", "map", p.namespace + ".*", "--sig", "--limit", "100000", quiet=True
+            )
+        )
+        if report.get("skipped"):
+            raise FibrinError("the Blood compiler truncated the public interface")
+        kinds = {
+            entry["name"]: entry["kind"]
+            for entry in report["sigs"]
+            if entry["kind"] in ("struct", "enum", "fn", "const")
+            and entry.get("visibility") == "pub"
+            and entry["file"].startswith("src/user/")
+            and entry["name"].startswith(p.namespace + ".")
+            and entry["name"].removeprefix(p.namespace + ".").count(".") <= 1
+            and entry["name"] != p.namespace + ".main"
+        }
+        names = sorted(kinds)
+        items = []
+        for i in range(0, len(names), 64):
+            batch = names[i : i + 64]
+            doc = json.loads(self.blood("--json", "show", "--sig", "--docs", *batch, quiet=True))
+            for item in doc.get("items", [doc]):
+                if item.get("name") not in kinds:
+                    raise FibrinError("could not reflect the requested Blood declaration")
+                item["kind"] = kinds[item["name"]]
+                items.append(item)
+        spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
+        return Interface(spec, p.explicit).load(items)
+
+    def generate(self) -> Module:
+        self.stage()
+        spec = self.interface()
+        schema = self.work / "interface.json"
+        schema.write_text(json.dumps(asdict(spec), ensure_ascii=False), encoding="utf-8")
+        run(
+            [str(generator(self.verbose)), str(schema), str(self.work)],
+            cwd=self.work,
+            verbose=self.verbose,
+        )
+        shutil.copyfile(self.work / "bindings.blood", self.source / "fibrin_bindings.blood")
+        return spec
+
+    def archive(self) -> None:
+        self.blood(
+            "build",
+            "--emit",
+            "staticlib",
+            "--rt-prefix",
+            "fibrin",
+            "--emit-header",
+            str(self.work / "fibrin_api.h"),
+            "--release" if self.release else "--dev",
+            "-o",
+            str(self.work / "fibrin.a"),
+        )
+
+    def compile(self, target: Target) -> Artifact:
+        p = self.project
+        if p.metadata.requires_python and not p.metadata.requires_python.contains(
+            ".".join(map(str, target.version)), prereleases=True
+        ):
+            raise FibrinError(f"{p.metadata.name} requires Python {p.metadata.requires_python}")
+        flags = target.extension_flags(p.abi3, p.leaf, self.work, self.strip)
+        spec = self.generate()
+        self.archive()
+        native = self.work / (p.leaf + target.suffix(p.abi3))
+        link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
+        return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
+
+
+@contextmanager
+def build_dir(
+    project: Project,
+    *,
+    verbose: bool = False,
+    release: bool = True,
+    strip: bool = False,
+    offline: bool = False,
+) -> Iterator[Build]:
+    work = Path(tempfile.mkdtemp(dir=cache_dir(), prefix="work-"))
+    try:
+        yield Build(project, work, verbose, release, strip, offline)
+    finally:
+        if os.environ.get("FIBRIN_KEEP_BUILD") == "1":
+            print(f"Fibrin kept build directory {work}", file=sys.stderr)
+        else:
+            shutil.rmtree(work)

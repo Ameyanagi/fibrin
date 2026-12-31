@@ -1,0 +1,126 @@
+namespace fibrin_gen
+
+fn read_scalar(t: Type) -> str {
+    if t.kind == "py.Object" { return "o" }
+    if t.kind == "py.Buffer" { return "o.buffer()?" }
+    if t.kind == "std.bytes.Bytes" { return "std.bytes.Bytes.from_vec(o.as_bytes()?)" }
+    "o.as_${t.kind}()?"
+}
+
+fn read_type(m: Module, t: Type) -> str {
+    let tag = t.tag
+    let ty = t.blood
+    let children = t.children
+    if t.kind == "class" {
+        return "let id = o.handle($tag)?\n    let .Some(v) = std.hot.try_with_box<$ty, $ty>(id) { item => item.clone() } else { fail py.busy() }\n    v"
+    }
+    if t.kind == "enum" || t.kind == "int_enum" {
+        let body = "if !o.is_instance(py.class_type($tag)?)? { fail py.type_error(\"expected $ty\") }\n"
+        body.push("    let name = o.getattr(\"name\")?.as_str()?\n")
+        for member in m.classes[tag.to_u64()].members {
+            body.push("    if name == \"$member\" { return .r#$member }\n")
+        }
+        body.push("    fail py.value_error(\"unknown $ty member\")")
+        return body
+    }
+    if t.kind == "Option" {
+        return "if o.is_none()? { .None } else { .Some(fibrin_read_${children[0]}(o)?) }"
+    }
+    if t.kind == "Vec" || t.kind == "Set" || t.kind == "Map" {
+        let init = if t.kind == "Vec" { "[]" } else if t.kind == "Map" { "Map.new()" } else { "Set.new()" }
+        let body = "let out: $ty = $init\n    let it = o.iter()?\n"
+        body.push("    while true {\n        let .Some(item) = it.next()? else { break }\n")
+        let read = "fibrin_read_${children[0]}(item)?"
+        if t.kind == "Vec" { body.push("        out.push($read)\n") }
+        else if t.kind == "Set" { body.push("        let _ = out.insert($read)\n") }
+        else { body.push("        out.insert($read, fibrin_read_${children[1]}(o.get(item)?)?)\n") }
+        body.push("    }\n    out")
+        return body
+    }
+    if t.kind == "tuple" {
+        let n = children.len()
+        let body = "if !o.is_instance(py.builtin(\"tuple\")?)? || o.len()? != $n { fail py.type_error(\"expected a tuple of length $n\") }\n    ("
+        for i in 0..n {
+            if i > 0 { body.push(", ") }
+            body.push("fibrin_read_${children[i]}(o.at($i)?)?")
+        }
+        body.push(")")
+        return body
+    }
+    read_scalar(t)
+}
+
+fn write_scalar(t: Type) -> str {
+    if t.kind == "py.Object" { return "v" }
+    if t.kind == "()" { return "py.none()?" }
+    if t.kind == "bool" { return "py.boolean(v)?" }
+    if t.kind == "str" { return "py.string(v)?" }
+    if t.kind == "bytes" || t.kind == "std.bytes.Bytes" { return "py.bytes(v)?" }
+    if t.kind == "i64" { return "py.int(v)?" }
+    if t.kind == "u64" { return "py.uint(v)?" }
+    if t.kind == "f64" { return "py.float(v)?" }
+    if t.kind.starts_with("i") { return "py.int(v.to_i64())?" }
+    if t.kind.starts_with("u") { return "py.uint(v.to_u64())?" }
+    "py.float(v.to_f64())?"
+}
+
+fn write_type(m: Module, t: Type) -> str {
+    let tag = t.tag
+    let children = t.children
+    if t.kind == "class" { return "py.instance($tag, v.clone())?" }
+    if t.kind == "enum" || t.kind == "int_enum" {
+        let body = "let name = match v {\n"
+        for member in m.classes[tag.to_u64()].members {
+            body.push("        .r#$member => \"$member\",\n")
+        }
+        body.push("    }\n    py.class_type($tag)?.getattr(name)?")
+        return body
+    }
+    if t.kind == "Option" {
+        return "match v { .None => py.none()?, .Some(item) => fibrin_write_${children[0]}(item)? }"
+    }
+    if t.kind == "tuple" {
+        let body = "py.tuple(["
+        for i in 0..children.len() {
+            if i > 0 { body.push(", ") }
+            body.push("fibrin_write_${children[i]}(v.$i)?")
+        }
+        body.push("])?")
+        return body
+    }
+    if t.kind == "Vec" || t.kind == "Set" {
+        let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
+        let body = "let out = py.list([])?\n"
+        body.push("    for item in $items { out.append(fibrin_write_${children[0]}(item)?)? }\n")
+        if t.kind == "Set" { body.push("    py.builtin(\"set\")?.call([out])?") } else { body.push("    out") }
+        return body
+    }
+    if t.kind == "Map" {
+        let body = "let out = py.dict()?\n    for k in v.keys_view() {\n"
+        body.push("        let .Some(item) = v.get_view(k) else { fail py.runtime_error(\"map key disappeared\") }\n")
+        body.push("        out.set(fibrin_write_${children[0]}(k)?, fibrin_write_${children[1]}(item)?)?\n")
+        body.push("    }\n    out")
+        return body
+    }
+    if t.kind == "Result" {
+        let on_error = if t.blood.ends_with(",py.Error>") { "fail e.clone()" }
+            else { "fail py.exception(kind, \"$$e\")" }
+        return "match v { .Ok(item) => fibrin_write_${children[0]}(item)?, .Err(e) => $on_error }"
+    }
+    write_scalar(t)
+}
+
+fn emit_conversions(m: Module, mut out: str) {
+    for i in 0..m.types.len() {
+        let t = m.types[i]
+        if t.read {
+            out.push("\npriv fn fibrin_read_$i(o: py.Object) -> ${t.blood} needs { py.Python } fails { py.Error } {\n")
+            out.push("    ${read_type(m, t)}\n}\n")
+        }
+        if t.write {
+            let extra = if t.kind == "Result" { ", kind: str" } else { "" }
+            out.push("\npriv fn fibrin_write_$i(v: ${t.blood}$extra) -> py.Object needs { py.Python } fails { py.Error } {\n")
+            out.push("    ${write_type(m, t)}\n}\n")
+        }
+    }
+}
