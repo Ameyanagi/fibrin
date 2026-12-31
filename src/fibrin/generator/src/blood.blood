@@ -14,7 +14,7 @@ fn call_expression(m: Module, f: Function) -> str {
     let args = ""
     if f.receiver == "read" { args.push("instance") }
     if f.receiver == "mut" { args.push("mut instance") }
-    if f.receiver == "class" { args.push("py.receiver()?") }
+    if f.receiver == "class" { args.push("cls") }
     for i in 0..f.args.len() {
         let p = f.args[i]
         if f.kind == "record" {
@@ -49,14 +49,22 @@ fn emit_body(m: Module, f: Function, mut out: str) {
     }
     if kind == "()" {
         if f.nogil {
-            out.push("    { FibrinThread.release() defer FibrinThread.acquire() $call }\n")
+            out.push("    {\n        FibrinThread.release()\n        defer FibrinThread.acquire()\n        $call\n    }\n")
         } else { out.push("    $call\n") }
-        out.push("    py.none()?\n")
+        if f.inplace() { out.push("    py.receiver()?\n") }
+        else { out.push("    py.none()?\n") }
         return
     }
     let extra = if kind == "Result" { ", \"${f.error}\"" } else { "" }
+    let next = f.kind == "method" && f.name == "__next__" && kind == "Option"
     if f.nogil {
         out.push("    let result = {\n        FibrinThread.release()\n        defer FibrinThread.acquire()\n        $call\n    }\n")
+    } else if next { out.push("    let result = $call\n") }
+    if next {
+        // Only .None ends iteration. .Some(py.none()?) is a value.
+        out.push("    let .Some(item) = result else { fail py.stop_iteration() }\n")
+        out.push("    fibrin_write_${m.types[f.result].children[0]}(item)?\n")
+    } else if f.nogil {
         out.push("    fibrin_write_${f.result}(result$extra)?\n")
     } else {
         out.push("    fibrin_write_${f.result}($call$extra)?\n")
@@ -78,6 +86,8 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
         out.push("}\n")
     }
     out.push("\npriv fn fibrin_call_$index()$signature {\n")
+    if f.receiver == "class" { out.push("    let cls = py.receiver()?\n") }
+    if f.operator() { out.push("    py.Python.converting_operand(true)\n") }
     for i in 0..f.args.len() {
         let p = f.args[i]
         let ty = m.types[p.ty].blood
@@ -86,15 +96,17 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
         if p.fallback.is_empty() { out.push("$read\n") }
         else { out.push("if py.supplied($i) { $read } else { ${p.fallback} }\n") }
     }
+    if f.operator() { out.push("    py.Python.converting_operand(false)\n") }
     if f.borrowed() {
         let owner = m.classes[f.owner.to_u64()].symbol
-        let borrow = if f.receiver == "mut" { "try_with_box_mut" } else { "try_with_box" }
         let args = "${mut_arg}instance"
         for i in 0..f.args.len() { args.push(", a$i") }
-        out.push("    let id = py.receiver()?.handle(${f.owner})?\n")
-        out.push("    let borrowed = std.hot.$borrow<$owner, Result<py.Object, py.Error>>(id) { ${mut_arg}instance =>\n")
-        out.push("        try fibrin_method_$index($args)\n    }\n")
-        out.push("    let .Some(result) = borrowed else { fail py.busy() }\n    result?\n")
+        out.push("    let obj = py.receiver()?\n")
+        out.push("    let instance = py.native_value<$owner>(obj, ${f.owner}, true)?\n")
+        if f.receiver == "mut" {
+            out.push("    let result = try fibrin_method_$index($args)\n")
+            out.push("    py.commit(obj, ${f.owner}, move instance)?\n    result?\n")
+        } else { out.push("    fibrin_method_$index($args)?\n") }
     } else {
         emit_body(m, f, mut out)
     }
@@ -117,8 +129,10 @@ fn blood_adapter(m: Module) -> str {
     for i in 0..m.classes.len() {
         let cls = m.classes[i]
         if cls.kind == "class" {
-            out.push("\n@export(\"fb_drop_$i\")\npub fn fibrin_drop_$i(handle: u64) {\n")
-            out.push("    let _ = std.hot.try_box_drop<${cls.symbol}>(handle)\n}\n")
+            out.push("\n@export(\"fb_create_$i\")\npub fn fibrin_create_$i() -> u64 {\n")
+            out.push("    py.create_pool<${cls.symbol}>()\n}\n")
+            out.push("\n@export(\"fb_drop_$i\")\npub fn fibrin_drop_$i(pool: u64, slot: u64) {\n")
+            out.push("    py.release_instance<${cls.symbol}>(pool, slot)\n}\n")
         }
     }
     out

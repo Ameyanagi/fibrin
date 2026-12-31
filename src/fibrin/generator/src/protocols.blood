@@ -1,9 +1,223 @@
 namespace fibrin_gen
 
-fn protocols(m: Module, tag: u64, mut slots: str, mut out: str) {
-    if m.find(tag, "__call__") is .Some(i) { slots.push("    {Py_tp_call, wrap_$i},\n") }
-    if m.find(tag, "__len__") is .Some(i) {
-        out.push("static Py_ssize_t len_$i(PyObject *self) { return fb_length(wrap_$i(self, NULL, NULL)); }\n")
-        slots.push("    {Py_sq_length, len_$i},\n    {Py_mp_length, len_$i},\n")
+// CPython invokes protocol slots directly. A normal method-table entry alone
+// makes obj.__add__ callable but does not implement the + operator.
+priv struct Slot {
+    method: str
+    slot: str
+}
+
+priv fn numeric() -> Vec<Slot> {
+    [
+        Slot { method: "add", slot: "add" },
+        Slot { method: "sub", slot: "subtract" },
+        Slot { method: "mul", slot: "multiply" },
+        Slot { method: "matmul", slot: "matrix_multiply" },
+        Slot { method: "truediv", slot: "true_divide" },
+        Slot { method: "floordiv", slot: "floor_divide" },
+        Slot { method: "mod", slot: "remainder" },
+        Slot { method: "divmod", slot: "divmod" },
+        Slot { method: "lshift", slot: "lshift" },
+        Slot { method: "rshift", slot: "rshift" },
+        Slot { method: "and", slot: "and" },
+        Slot { method: "or", slot: "or" },
+        Slot { method: "xor", slot: "xor" },
+        Slot { method: "pow", slot: "power" },
+    ]
+}
+
+priv fn comparisons() -> Vec<str> {
+    ["__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"]
+}
+
+fn Function.operator(f: Function) -> bool {
+    if f.kind != "method" || !f.name.starts_with("__") { return false }
+    if comparisons().contains(f.name) { return true }
+    for entry in numeric() {
+        let op = entry.method
+        if f.name == "__${op}__" || f.name == "__r${op}__" || f.name == "__i${op}__" { return true }
     }
+    false
+}
+
+fn Function.inplace(f: Function) -> bool {
+    f.kind == "method" && f.name.starts_with("__i") && f.operator()
+}
+
+fn Function.positional_slot(f: Function) -> bool {
+    if f.kind != "method" { return false }
+    if f.operator() { return true }
+    let names: Vec<str> = [
+        "__contains__", "__getitem__", "__setitem__", "__delitem__",
+        "__getattribute__", "__setattr__", "__delattr__", "__get__", "__set__", "__delete__",
+    ]
+    names.contains(f.name)
+}
+
+priv fn method(m: Module, tag: u64, name: str) -> Option<u64> {
+    let i = m.find(tag, name)?
+    if m.functions[i].kind == "method" { .Some(i) } else { .None }
+}
+
+priv fn address(index: Option<u64>) -> str {
+    if index is .Some(i) { "&call_$i" } else { "NULL" }
+}
+
+priv fn add_slot(mut slots: str, slot: str, entry: str) {
+    slots.push("    {$slot, $entry},\n")
+}
+
+priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
+    let unary = [
+        Slot { method: "repr", slot: "Py_tp_repr" },
+        Slot { method: "str", slot: "Py_tp_str" },
+        Slot { method: "iter", slot: "Py_tp_iter" },
+        Slot { method: "next", slot: "Py_tp_iternext" },
+        Slot { method: "await", slot: "Py_am_await" },
+        Slot { method: "aiter", slot: "Py_am_aiter" },
+        Slot { method: "anext", slot: "Py_am_anext" },
+        Slot { method: "neg", slot: "Py_nb_negative" },
+        Slot { method: "pos", slot: "Py_nb_positive" },
+        Slot { method: "abs", slot: "Py_nb_absolute" },
+        Slot { method: "invert", slot: "Py_nb_invert" },
+        Slot { method: "int", slot: "Py_nb_int" },
+        Slot { method: "index", slot: "Py_nb_index" },
+        Slot { method: "float", slot: "Py_nb_float" },
+    ]
+    for entry in unary {
+        let .Some(i) = method(m, tag, "__${entry.method}__") else { continue }
+        out.push("static PyObject *unary_$i(PyObject *self) {\n")
+        out.push("    return wrap_$i(self, NULL, NULL);\n")
+        out.push("}\n")
+        add_slot(mut slots, entry.slot, "unary_$i")
+    }
+    if method(m, tag, "__next__").is_some() && method(m, tag, "__iter__").is_none() {
+        add_slot(mut slots, "Py_tp_iter", "PyObject_SelfIter")
+    }
+    if method(m, tag, "__call__") is .Some(i) { add_slot(mut slots, "Py_tp_call", "wrap_$i") }
+    if method(m, tag, "__bool__") is .Some(i) {
+        out.push("static int truth_$i(PyObject *self) { return fb_boolean(wrap_$i(self, NULL, NULL)); }\n")
+        add_slot(mut slots, "Py_nb_bool", "truth_$i")
+    }
+    if method(m, tag, "__hash__") is .Some(i) {
+        out.push("static Py_hash_t hash_$i(PyObject *self) { return fb_hash(wrap_$i(self, NULL, NULL)); }\n")
+        add_slot(mut slots, "Py_tp_hash", "hash_$i")
+    } else if method(m, tag, "__eq__").is_some() {
+        add_slot(mut slots, "Py_tp_hash", "PyObject_HashNotImplemented")
+    }
+}
+
+priv fn comparison_slot(m: Module, tag: u64, mut slots: str, mut out: str) {
+    let args = ""
+    let found = false
+    for name in comparisons() {
+        let index = method(m, tag, name)
+        if index.is_some() { found = true }
+        append_arg(mut args, address(index))
+    }
+    if found {
+        out.push("static PyObject *compare_$tag(PyObject *a, PyObject *b, int op) {\n")
+        out.push("    static const FbCall *const ops[] = {$args};\n")
+        out.push("    return fb_comparison(&definition, ops, a, b, op);\n}\n")
+        add_slot(mut slots, "Py_tp_richcompare", "compare_$tag")
+    }
+}
+
+priv fn binary_slot(m: Module, tag: u64, entry: Slot, inplace: bool, mut slots: str, mut out: str) {
+    let op = entry.method
+    let left = if inplace { method(m, tag, "__i${op}__") } else { method(m, tag, "__${op}__") }
+    let right: Option<u64> = if inplace { .None } else { method(m, tag, "__r${op}__") }
+    if left.is_none() && right.is_none() { return }
+    let suffix = if inplace { "inplace_${entry.slot}" } else { entry.slot.clone() }
+    let name = "binary_${tag}_$suffix"
+    let extra = if op == "pow" { ", PyObject *modulus" } else { "" }
+    let modulus = if op == "pow" { "modulus" } else { "NULL" }
+    out.push("static PyObject *$name(PyObject *a, PyObject *b$extra) {\n")
+    out.push("    return fb_binary(&definition, $tag, ${address(left)}, ${address(right)}, a, b, $modulus);\n}\n")
+    add_slot(mut slots, "Py_nb_$suffix", name)
+}
+
+priv fn assignment(m: Module, tag: u64, op: str, slot: str, mut slots: str, mut out: str) {
+    let set = method(m, tag, "__set${op}__")
+    let del = method(m, tag, "__del${op}__")
+    if set.is_none() && del.is_none() { return }
+    let name = "assign_${tag}_$op"
+    out.push("static int $name(PyObject *self, PyObject *key, PyObject *value) {\n")
+    if set is .Some(i) { out.push("    if (value) return fb_method_set(&call_$i, &definition, self, key, value);\n") }
+    if del is .Some(i) { out.push("    if (!value) return fb_method_set(&call_$i, &definition, self, key, NULL);\n") }
+    if op == "attr" { out.push("    return PyObject_GenericSetAttr(self, key, value);\n") }
+    else { out.push("    PyErr_SetString(PyExc_TypeError, \"unsupported assignment or deletion\");\n    return -1;\n") }
+    out.push("}\n")
+    add_slot(mut slots, slot, name)
+}
+
+priv fn collection_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
+    if method(m, tag, "__len__") is .Some(i) {
+        out.push("static Py_ssize_t len_$i(PyObject *self) { return fb_length(wrap_$i(self, NULL, NULL)); }\n")
+        add_slot(mut slots, "Py_sq_length", "len_$i")
+        add_slot(mut slots, "Py_mp_length", "len_$i")
+    }
+    if method(m, tag, "__contains__") is .Some(i) {
+        out.push("static int contains_$i(PyObject *self, PyObject *key) {\n")
+        out.push("    return fb_boolean(fb_method_one(&call_$i, &definition, self, key));\n}\n")
+        add_slot(mut slots, "Py_sq_contains", "contains_$i")
+    }
+    if method(m, tag, "__getitem__") is .Some(i) {
+        out.push("static PyObject *getitem_$i(PyObject *self, PyObject *key) {\n")
+        out.push("    return fb_method_one(&call_$i, &definition, self, key);\n}\n")
+        add_slot(mut slots, "Py_mp_subscript", "getitem_$i")
+        let f = m.functions[i]
+        if !f.args.is_empty() && m.types[f.args[0].ty].hint == "int" {
+            out.push("static PyObject *sqitem_$i(PyObject *self, Py_ssize_t index) {\n")
+            out.push("    PyObject *key = PyLong_FromSsize_t(index);\n    if (!key) return NULL;\n")
+            out.push("    PyObject *value = getitem_$i(self, key);\n    Py_DECREF(key);\n    return value;\n}\n")
+            add_slot(mut slots, "Py_sq_item", "sqitem_$i")
+        }
+    }
+    assignment(m, tag, "item", "Py_mp_ass_subscript", mut slots, mut out)
+}
+
+priv fn attribute_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
+    let get = method(m, tag, "__getattribute__")
+    let fallback = method(m, tag, "__getattr__")
+    if get.is_some() || fallback.is_some() {
+        out.push("static PyObject *getattr_$tag(PyObject *self, PyObject *key) {\n")
+        if get is .Some(i) {
+            out.push("    PyObject *value = fb_method_one(&call_$i, &definition, self, key);\n")
+        } else { out.push("    PyObject *value = PyObject_GenericGetAttr(self, key);\n") }
+        if fallback is .Some(i) {
+            out.push("    if (!value && PyErr_ExceptionMatches(PyExc_AttributeError)) {\n")
+            out.push("        PyErr_Clear();\n        return fb_method_one(&call_$i, &definition, self, key);\n    }\n")
+        }
+        out.push("    return value;\n}\n")
+        add_slot(mut slots, "Py_tp_getattro", "getattr_$tag")
+    }
+    assignment(m, tag, "attr", "Py_tp_setattro", mut slots, mut out)
+    if method(m, tag, "__get__") is .Some(i) {
+        out.push("static PyObject *descr_$i(PyObject *self, PyObject *obj, PyObject *type) {\n")
+        out.push("    PyObject *args = PyTuple_Pack(2, obj ? obj : Py_None, type ? type : Py_None);\n")
+        out.push("    if (!args) return NULL;\n    PyObject *value = wrap_$i(self, args, NULL);\n")
+        out.push("    Py_DECREF(args);\n    return value;\n}\n")
+        add_slot(mut slots, "Py_tp_descr_get", "descr_$i")
+    }
+    let setter = method(m, tag, "__set__")
+    let delete = method(m, tag, "__delete__")
+    if setter.is_some() || delete.is_some() {
+        out.push("static int dset_$tag(PyObject *self, PyObject *obj, PyObject *value) {\n")
+        if setter is .Some(i) { out.push("    if (value) return fb_method_set(&call_$i, &definition, self, obj, value);\n") }
+        if delete is .Some(i) { out.push("    if (!value) return fb_method_set(&call_$i, &definition, self, obj, NULL);\n") }
+        out.push("    PyErr_SetString(PyExc_AttributeError, \"unsupported descriptor operation\");\n    return -1;\n}\n")
+        add_slot(mut slots, "Py_tp_descr_set", "dset_$tag")
+    }
+}
+
+fn protocols(m: Module, tag: u64, mut slots: str, mut out: str) {
+    unary_slots(m, tag, mut slots, mut out)
+    comparison_slot(m, tag, mut slots, mut out)
+    for entry in numeric() {
+        binary_slot(m, tag, entry, false, mut slots, mut out)
+        if entry.method != "divmod" { binary_slot(m, tag, entry, true, mut slots, mut out) }
+    }
+    collection_slots(m, tag, mut slots, mut out)
+    attribute_slots(m, tag, mut slots, mut out)
 }

@@ -1,0 +1,105 @@
+namespace py
+
+// One shared Blood handle per Python class. A slot belongs exclusively to its
+// live PyObject and can be recycled only by that object's deallocator. A pool
+// is never checked out while user code, Python callbacks or destructors run.
+priv struct Pool<T> {
+    slots: Vec<Option<T>>
+    vacant: Vec<u64>
+}
+
+pub fn create_pool<T: std.Portable + std.Storable>() -> u64 {
+    let pool = Pool<T> { slots: [], vacant: [] }
+    match std.hot.try_box_new_shared(pool) { .Ok(id) => id, .Err(_) => 0 }
+}
+
+priv fn acquire<T: std.Storable>(id: u64) -> Option<Pool<T>> {
+    loop {
+        match std.hot.try_box_claim<Pool<T>>(id) {
+            .Claimed(value) => break .Some(value),
+            .Busy => continue,
+            .Invalid => break .None,
+        }
+    }
+}
+
+priv fn insert<T: std.Storable>(id: u64, move v: T) -> u64 {
+    let .Some(pool) = acquire<T>(id) else { return 0 }
+    defer std.hot.box_put(id, move pool)
+    if !pool.vacant.is_empty() {
+        let i = pool.vacant.pop() ?? 0
+        pool.slots[i] = .Some(v)
+        return i + 1
+    }
+    pool.slots.push(.Some(v))
+    pool.slots.len()
+}
+
+priv fn snapshot<T: std.Storable + std.Clone>(id: u64, slot: u64) -> Option<T> {
+    let .Some(pool) = acquire<T>(id) else { return .None }
+    defer std.hot.box_put(id, move pool)
+    if slot == 0 { return .None }
+    pool.slots.get_cloned(slot - 1) ?? .None
+}
+
+priv fn update<T: std.Storable>(id: u64, slot: u64, move v: T) -> bool {
+    let .Some(pool) = acquire<T>(id) else { return false }
+    defer std.hot.box_put(id, move pool)
+    if slot == 0 || slot > pool.slots.len() || pool.slots[slot - 1].is_none() { return false }
+    pool.slots[slot - 1] = .Some(v)
+    true
+}
+
+pub fn release_instance<T: std.Storable>(id: u64, slot: u64) {
+    if slot == 0 {
+        let _ = std.hot.try_box_drop<Pool<T>>(id)
+        return
+    }
+    let .Some(pool) = acquire<T>(id) else { return }
+    defer std.hot.box_put(id, move pool)
+    let i = slot - 1
+    if i < pool.slots.len() && pool.slots[i].is_some() {
+        pool.slots[i] = .None
+        pool.vacant.push(i)
+        if pool.slots.len() == pool.vacant.len() && pool.slots.len() > 256 {
+            pool.slots = []
+            pool.vacant = []
+        }
+    }
+}
+
+priv fn pool_id(tag: u64) -> u64 needs { Python } fails { Error } {
+    let id = Python.class_pool(tag)
+    if id == 0 { fail capture() }
+    id
+}
+
+pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T) -> Object needs { Python } fails { Error } {
+    let id = pool_id(tag)?
+    let slot = insert(id, move v)
+    if slot == 0 { fail runtime_error("invalid Blood class storage") }
+    let token = Python.instance(tag, slot)
+    if token == 0 {
+        release_instance<T>(id, slot)
+        fail capture()
+    }
+    Object { id: token }
+}
+
+// Only the short native operation above borrows the pool. Methods receive an
+// isolated value. A checked Blood trap skips defers, so CPython releases the
+// receiver guard in fb_finish and the last committed value remains available.
+pub fn native_value<T: std.Storable + std.Clone>(o: Object, tag: u64, guard: bool) -> T needs { Python } fails { Error } {
+    let id = pool_id(tag)?
+    let slot = Python.native(o.id, tag, guard)
+    if slot == 0 { fail capture() }
+    let .Some(value) = snapshot<T>(id, slot) else { fail runtime_error("stale native instance") }
+    value
+}
+
+pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T) needs { Python } fails { Error } {
+    let id = pool_id(tag)?
+    let slot = Python.native(o.id, tag, true)
+    if slot == 0 { fail capture() }
+    if !update(id, slot, move value) { fail runtime_error("invalid native instance update") }
+}

@@ -100,6 +100,13 @@ PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObje
     frame.receiver = self;
     frame.requested_type = requested_type;
     result = fb_finish(&frame, call->entry());
+    /* Python tries the reflected operation when argument extraction failed.
+     * Preserve any exception raised after the actual method began. */
+    if (!result && frame.converting_operand &&
+        (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_OverflowError))) {
+        PyErr_Clear();
+        result = Py_NewRef(Py_NotImplemented);
+    }
 done:
     if (bound != local) PyMem_Free(bound);
     Py_XDECREF(rest);
@@ -138,6 +145,54 @@ int fb_method_set(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject
     return 0;
 }
 
+/* Both operands arrive in their original order, even when CPython calls
+ * the right operand's slot. Verify the concrete receiver before dispatch. */
+static int is_receiver(PyObject *o, PyModuleDef *def, size_t tag) {
+    PyObject *m = fb_owner(Py_TYPE(o), def);
+    if (!m) {
+        if (!PyErr_ExceptionMatches(PyExc_TypeError)) return -1;
+        PyErr_Clear();
+        return 0;
+    }
+    FbState *state = PyModule_GetState(m);
+    if (!state || tag >= state->count || !state->types[tag].type) return 0;
+    return PyObject_TypeCheck(o, (PyTypeObject *)state->types[tag].type);
+}
+
+PyObject *fb_binary(PyModuleDef *def, size_t tag, const FbCall *left, const FbCall *right,
+                    PyObject *a, PyObject *b, PyObject *modulus) {
+    int matches = is_receiver(a, def, tag);
+    if (matches < 0) return NULL;
+    const FbCall *call = matches ? left : right;
+    if (!call) Py_RETURN_NOTIMPLEMENTED;
+    PyObject *self = matches ? a : b;
+    PyObject *other = matches ? b : a;
+    if (!matches) {
+        int valid = is_receiver(self, def, tag);
+        if (valid < 0) return NULL;
+        if (!valid) Py_RETURN_NOTIMPLEMENTED;
+    }
+    if (!modulus || modulus == Py_None) return fb_method_one(call, def, self, other);
+    if (call->count < 2) Py_RETURN_NOTIMPLEMENTED;
+    PyObject *args = PyTuple_Pack(2, other, modulus);
+    if (!args) return NULL;
+    PyObject *out = fb_method(call, def, self, args, NULL);
+    Py_DECREF(args);
+    return out;
+}
+
+PyObject *fb_comparison(PyModuleDef *def, const FbCall *const *calls, PyObject *a, PyObject *b,
+                        int op) {
+    if (op < Py_LT || op > Py_GE) Py_RETURN_NOTIMPLEMENTED;
+    if (calls[op]) return fb_method_one(calls[op], def, a, b);
+    if (op != Py_NE || !calls[Py_EQ]) Py_RETURN_NOTIMPLEMENTED;
+    PyObject *eq = fb_method_one(calls[Py_EQ], def, a, b);
+    if (!eq || eq == Py_NotImplemented) return eq;
+    int truth = PyObject_IsTrue(eq);
+    Py_DECREF(eq);
+    return truth < 0 ? NULL : PyBool_FromLong(!truth);
+}
+
 Py_ssize_t fb_length(PyObject *value) {
     if (!value) return -1;
     Py_ssize_t n = PyLong_AsSsize_t(value);
@@ -156,7 +211,18 @@ int fb_boolean(PyObject *value) {
 
 Py_hash_t fb_hash(PyObject *value) {
     if (!value) return -1;
-    Py_hash_t h = PyObject_Hash(value);
+    if (!PyLong_Check(value)) {
+        Py_DECREF(value);
+        PyErr_SetString(PyExc_TypeError, "__hash__ must return an int");
+        return -1;
+    }
+    Py_hash_t h = PyLong_AsSsize_t(value);
+    if (h == -1 && PyErr_ExceptionMatches(PyExc_OverflowError)) {
+        PyErr_Clear();
+        h = PyObject_Hash(value);
+    } else if (h == -1 && !PyErr_Occurred()) {
+        h = -2;
+    }
     Py_DECREF(value);
     return h;
 }

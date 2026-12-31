@@ -107,7 +107,15 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
         PyObject *type =
             spec->spec ? PyType_FromModuleAndSpec(m, spec->spec, NULL) : make_enum(m, spec);
         if (!type) return -1;
-        state->types[i] = (FbType){type, spec->drop};
+        state->types[i] = (FbType){type, spec->drop, 0};
+        if (spec->create) {
+            state->types[i].pool = spec->create();
+            if (!state->types[i].pool) {
+                fb_trap();
+                if (!PyErr_Occurred()) PyErr_NoMemory();
+                return -1;
+            }
+        }
         if (PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
         for (PyMethodDef *method = spec->statics; method && method->ml_name; method++)
             if (add_static(m, type, method) < 0) return -1;
@@ -148,6 +156,10 @@ void fb_module_free(void *module) {
     FbState *state = PyModule_GetState((PyObject *)module);
     if (state) {
         fb_module_clear((PyObject *)module);
+        for (size_t i = 0; i < state->count; i++) {
+            FbType *cls = &state->types[i];
+            if (cls->pool && cls->drop) cls->drop(cls->pool, 0);
+        }
         PyMem_Free(state->types);
         state->types = NULL;
         state->count = 0;

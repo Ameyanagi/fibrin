@@ -1,0 +1,21 @@
+namespace py
+
+test "instance slots recycle without sharing their values" {
+    let pool = create_pool<Vec<str>>()
+    assert pool != 0
+    let one = insert<Vec<str>>(pool, ["one"])
+    let two = insert<Vec<str>>(pool, ["two"])
+    assert one != two
+    release_instance<Vec<str>>(pool, one)
+    assert snapshot<Vec<str>>(pool, one).is_none()
+    let another = insert<Vec<str>>(pool, ["replacement"])
+    assert one == another
+    let saved = snapshot<Vec<str>>(pool, two) ?? []
+    assert saved.len() == 1 && saved[0] == "two"
+    assert update<Vec<str>>(pool, two, ["changed"])
+    assert saved[0] == "two"
+    release_instance<Vec<str>>(pool, another)
+    release_instance<Vec<str>>(pool, two)
+    release_instance<Vec<str>>(pool, 0)
+    assert snapshot<Vec<str>>(pool, two).is_none()
+}

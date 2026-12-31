@@ -12,7 +12,7 @@ fn read_type(m: Module, t: Type) -> str {
     let ty = t.blood
     let children = t.children
     if t.kind == "class" {
-        return "let id = o.handle($tag)?\n    let .Some(v) = std.hot.try_with_box<$ty, $ty>(id) { item => item.clone() } else { fail py.busy() }\n    v"
+        return "py.native_value<$ty>(o, $tag, false)?"
     }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "if !o.is_instance(py.class_type($tag)?)? { fail py.type_error(\"expected $ty\") }\n"

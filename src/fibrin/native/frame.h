@@ -10,16 +10,20 @@
 
 typedef uint64_t FbRef;
 typedef FbRef (*FbEntry)(void);
-typedef void (*FbDrop)(uint64_t);
+typedef uint64_t (*FbCreate)(void);
+typedef void (*FbDrop)(uint64_t, uint64_t);
 
 typedef struct {
     PyObject_HEAD uint64_t handle;
+    uint64_t pool;
+    atomic_bool busy;
     FbDrop drop;
 } FbInstance;
 
 typedef struct {
     PyObject *type;
     FbDrop drop;
+    uint64_t pool;
 } FbType;
 
 typedef struct {
@@ -43,6 +47,8 @@ typedef struct FbFrame {
     PyObject **objects;
     PyObject *small[16];
     PyThreadState *detached;
+    bool converting_operand;
+    FbInstance *guard;
 } FbFrame;
 
 extern _Thread_local FbFrame *fb_frame;

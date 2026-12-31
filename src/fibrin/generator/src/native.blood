@@ -109,11 +109,11 @@ fn module_tables(m: Module, mut out: str) {
         let cls = m.classes[i]
         let name = c_string(cls.name)
         if cls.kind == "class" {
-            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i},\n")
+            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i, fb_create_$i},\n")
         } else {
             let members = c_string(std.text.join(cls.members, " "))
             let as_int = cls.kind == "int_enum"
-            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL},\n")
+            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL, NULL},\n")
         }
     }
     out.push("    {0}\n};\nstatic const FbException exceptions[] = {\n")

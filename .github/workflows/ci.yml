@@ -59,7 +59,7 @@ jobs:
           fibrin doctor
       - name: Check the Blood runtime and generator
         run: |
-          (cd src/fibrin/runtime && blood check && blood lint)
+          (cd src/fibrin/runtime && blood check && blood lint && blood test --engine native)
           (cd src/fibrin/generator && blood check && blood lint)
       - name: Test native bindings
         run: |

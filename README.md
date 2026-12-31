@@ -71,6 +71,24 @@ The generated wrapper converts arguments first, calls the Blood function, then c
 
 A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
 
+### Operators and iteration
+
+Declare Python's special methods on the Blood type. Fibrin fills the CPython slots that run when you use an operator, index an object or iterate over it.
+
+```rust
+pub struct Countdown { current: i64 }
+
+pub fn Countdown.__next__(mut c: Countdown) -> Option<i64> {
+    if c.current <= 0 { return .None }
+    c.current -= 1
+    .Some(c.current + 1)
+}
+```
+
+In Python, `list(Countdown(3))` gives `[3, 2, 1]`. With a `__next__` method, the default `__iter__` returns the same object. An in-place operator such as `__iadd__` can mutate its receiver and return `()` to keep the same Python object. See the [protocol examples](tests/fixtures/core/src/protocols.blood) for arithmetic, comparisons, indexing, assignment, iteration and context managers.
+
+Methods work with an isolated snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately.
+
 ## Embed Python
 
 ```sh
@@ -113,7 +131,7 @@ python -m pip install -e '.[test]'
 python -m pytest
 ruff check src tests
 mypy src/fibrin
-(cd src/fibrin/runtime && blood check && blood lint)
+(cd src/fibrin/runtime && blood check && blood lint && blood test --engine native)
 (cd src/fibrin/generator && blood check && blood lint)
 ```
 

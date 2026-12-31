@@ -25,6 +25,7 @@ typedef struct {
     const char *doc;
     bool int_enum;
     PyMethodDef *statics;
+    FbCreate create;
 } FbTypeSpec;
 
 typedef struct {
@@ -62,6 +63,10 @@ PyObject *fb_method(const FbCall *call, PyModuleDef *def, PyObject *self, PyObje
 PyObject *fb_method_one(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *arg);
 int fb_method_set(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *key,
                   PyObject *value);
+PyObject *fb_binary(PyModuleDef *def, size_t tag, const FbCall *left, const FbCall *right,
+                    PyObject *a, PyObject *b, PyObject *modulus);
+PyObject *fb_comparison(PyModuleDef *def, const FbCall *const *calls, PyObject *a, PyObject *b,
+                        int op);
 Py_ssize_t fb_length(PyObject *value);
 int fb_boolean(PyObject *value);
 Py_hash_t fb_hash(PyObject *value);

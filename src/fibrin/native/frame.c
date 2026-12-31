@@ -49,6 +49,10 @@ PyObject *fb_lookup(FbRef ref) {
     return f->objects[ref - f->base - 1];
 }
 
+void fb_converting_operand(bool active) {
+    fb_frame->converting_operand = active;
+}
+
 /* Only emitted around service-free computations after conversion. */
 void fb_detach(void) {
     if (!fb_frame->detached) fb_frame->detached = PyEval_SaveThread();
@@ -89,6 +93,7 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
 
     PyObject *type, *error, *tb;
     PyErr_Fetch(&type, &error, &tb);
+    if (f->guard) atomic_store_explicit(&f->guard->busy, false, memory_order_release);
     fb_frame = f->parent;
     while (f->used)
         Py_DECREF(f->objects[--f->used]);

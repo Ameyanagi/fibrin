@@ -22,28 +22,6 @@ pub fn class_type(tag: u64) -> Object needs { Python } fails { Error } {
     checked(Python.type_ref(tag))?
 }
 
-pub fn Object.handle(o: Object, tag: u64) -> u64 needs { Python } fails { Error } {
-    let id = Python.native(o.id, tag)
-    if id == 0 { fail capture() }
-    id
-}
-
-pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T) -> Object needs { Python } fails { Error } {
-    let .Ok(id) = std.hot.try_box_new_shared(move v) else {
-        fail exception("MemoryError", "cannot allocate a Blood instance")
-    }
-    let ref_id = Python.instance(tag, id)
-    if ref_id == 0 {
-        let _ = std.hot.try_box_drop<T>(id)
-        fail capture()
-    }
-    Object { id: ref_id }
-}
-
-pub fn busy() -> Error {
-    runtime_error("Blood instance is already borrowed or has been released")
-}
-
 pub fn Object.as_i8(o: Object) -> i8 needs { Python } fails { Error } {
     let n = o.as_i64()?
     if n < -128 || n > 127 { fail overflow_error("integer outside i8 range") }

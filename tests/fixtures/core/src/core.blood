@@ -99,7 +99,7 @@ pub fn Counter.reenter(mut c: Counter, callback: py.Object) -> py.Object needs {
 
 pub fn Counter.zero() -> Counter { Counter.new(0) }
 
-/// @py(classmethod)
+/// @py(classmethod, nogil)
 pub fn Counter.owner(cls: py.Object) -> py.Object { cls }
 
 /// @py(frozen)

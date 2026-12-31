@@ -1,0 +1,94 @@
+namespace fibrin_probe
+
+pub struct Number { n: i64 }
+
+pub fn Number.__repr__(v: Number) -> str { "Number(${v.n})" }
+pub fn Number.__str__(v: Number) -> str { "${v.n}" }
+pub fn Number.__bool__(v: Number) -> bool { v.n != 0 }
+pub fn Number.__int__(v: Number) -> i64 { v.n }
+pub fn Number.__float__(v: Number) -> f64 { v.n.to_f64() }
+pub fn Number.__index__(v: Number) -> i64 { v.n }
+pub fn Number.__neg__(v: Number) -> Number { Number { n: -v.n } }
+pub fn Number.__pos__(v: Number) -> Number { v.clone() }
+pub fn Number.__abs__(v: Number) -> i64 { if v.n < 0 { -v.n } else { v.n } }
+pub fn Number.__add__(v: Number, other: Number) -> Number { Number { n: v.n + other.n } }
+pub fn Number.__radd__(v: Number, other: i64) -> Number { Number { n: other + v.n } }
+pub fn Number.__sub__(v: Number, other: i64) -> i64 { v.n - other }
+pub fn Number.__rsub__(v: Number, other: i64) -> i64 { other - v.n }
+pub fn Number.__mul__(v: Number, n: i64) -> i64 { v.n * n }
+pub fn Number.__floordiv__(v: Number, n: i64) -> i64 { v.n / n }
+pub fn Number.__pow__(v: Number, n: u32, modulus: Option<i64>) -> i64 {
+    let result = 1i64
+    for _ in 0..n { result *= v.n }
+    if modulus is .Some(m) { result % m } else { result }
+}
+pub fn Number.__eq__(v: Number, other: Number) -> bool { v.n == other.n }
+pub fn Number.__lt__(v: Number, other: Number) -> bool { v.n < other.n }
+pub fn Number.__hash__(v: Number) -> i64 { v.n }
+pub fn Number.__call__(v: Number, offset: i64 = 0) -> i64 { v.n + offset }
+pub fn Number.__iadd__(mut v: Number, other: Number) { v.n += other.n }
+
+/// @py(nogil)
+pub fn Number.divide(mut v: Number, divisor: i64) {
+    v.n += 1
+    v.n /= divisor
+}
+
+pub struct Shelf { items: Vec<i64> }
+
+pub fn Shelf.__len__(s: Shelf) -> u64 { s.items.len() }
+pub fn Shelf.__contains__(s: Shelf, item: i64) -> bool { s.items.contains(item) }
+
+priv fn index(s: Shelf, n: i64) -> u64 fails { py.Error } {
+    let len = s.items.len().to_i64()
+    let i = if n < 0 { len + n } else { n }
+    if i < 0 || i >= len { fail py.index_error("bad shelf index") }
+    i.to_u64()
+}
+
+pub fn Shelf.__getitem__(s: Shelf, n: i64) -> i64 fails { py.Error } {
+    s.items[index(s, n)?]
+}
+
+pub fn Shelf.__setitem__(mut s: Shelf, n: i64, value: i64) fails { py.Error } {
+    let i = index(s, n)?
+    s.items[i] = value
+}
+
+pub fn Shelf.__delitem__(mut s: Shelf, n: i64) fails { py.Error } {
+    let i = index(s, n)?
+    let out: Vec<i64> = []
+    for j in 0..s.items.len() { if i != j { out.push(s.items[j]) } }
+    s.items = out
+}
+
+pub struct Countdown { current: i64 }
+
+pub fn Countdown.__next__(mut c: Countdown) -> Option<i64> {
+    if c.current <= 0 { return .None }
+    c.current -= 1
+    .Some(c.current + 1)
+}
+
+pub struct Nones { remaining: u64 }
+
+pub fn Nones.__next__(mut c: Nones) -> Option<py.Object> needs { py.Python } fails { py.Error } {
+    if c.remaining == 0 { return .None }
+    c.remaining -= 1
+    .Some(py.none()?)
+}
+
+pub struct Label { text: str }
+pub fn Label.__getattr__(label: Label, key: str) -> str fails { py.Error } {
+    if key == "alias" { return label.text.clone() }
+    fail py.exception("AttributeError", key)
+}
+
+pub struct Context { closed: bool }
+pub fn Context.__enter__(c: Context) -> py.Object needs { py.Python } fails { py.Error } {
+    py.receiver()?
+}
+pub fn Context.__exit__(mut c: Context, ty: py.Object, value: py.Object, tb: py.Object) -> bool {
+    c.closed = true
+    false
+}
