@@ -1,0 +1,17 @@
+.scratch/
+.venv*/
+.fibrin/
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.dylib
+*.o
+*.a
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+dist/
+build/
