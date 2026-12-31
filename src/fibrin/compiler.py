@@ -189,6 +189,8 @@ class Build:
         ):
             raise FibrinError(f"{p.metadata.name} requires Python {p.metadata.requires_python}")
         flags = target.extension_flags(p.abi3, p.leaf, self.work, self.strip)
+        if p.gil_used:
+            flags.append("-DFIBRIN_GIL_USED=1")
         spec = self.generate()
         self.archive()
         native = self.work / (p.leaf + target.suffix(p.abi3))

@@ -82,7 +82,11 @@ static Py_buffer *span(FbRef ref, uint64_t off, size_t n) {
 int32_t fb_buffer_read(FbRef ref, uint64_t off, uint8_t *out, size_t n) {
     Py_buffer *v = span(ref, off, n);
     if (!v) return -1;
-    if (n) memcpy(out, (const uint8_t *)v->buf + off, n);
+    if (n) {
+        FB_BEGIN_ACCESS(fb_buffer_owner(v->obj));
+        memcpy(out, (const uint8_t *)v->buf + off, n);
+        FB_END_ACCESS();
+    }
     return 0;
 }
 
@@ -93,6 +97,10 @@ int32_t fb_buffer_write(FbRef ref, uint64_t off, const uint8_t *data, size_t n) 
         PyErr_SetString(PyExc_BufferError, "buffer is read-only");
         return -1;
     }
-    if (n) memcpy((uint8_t *)v->buf + off, data, n);
+    if (n) {
+        FB_BEGIN_ACCESS(fb_buffer_owner(v->obj));
+        memcpy((uint8_t *)v->buf + off, data, n);
+        FB_END_ACCESS();
+    }
     return 0;
 }

@@ -8,6 +8,27 @@
 #include <stdatomic.h>
 #include "fibrin_api.h"
 
+/* Keep critical sections local to the native access. Never hold one over
+ * an entire Blood function or a callback into arbitrary Python code. */
+#ifdef Py_GIL_DISABLED
+#define FB_BEGIN_ACCESS(o) Py_BEGIN_CRITICAL_SECTION(o)
+#define FB_END_ACCESS() Py_END_CRITICAL_SECTION()
+#else
+#define FB_BEGIN_ACCESS(o) {
+#define FB_END_ACCESS() }
+#endif
+
+/* A memoryview may share storage with other views of the same exporter. */
+#ifdef Py_GIL_DISABLED
+static inline PyObject *fb_buffer_owner(PyObject *o) {
+    if (PyMemoryView_Check(o)) {
+        PyObject *base = PyMemoryView_GET_BASE(o);
+        if (base) return base;
+    }
+    return o;
+}
+#endif
+
 typedef uint64_t FbRef;
 typedef FbRef (*FbEntry)(void);
 typedef uint64_t (*FbCreate)(void);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -128,7 +129,7 @@ class Target:
     @classmethod
     def detect(cls, python: str | None = None) -> Target:
         exe = python or sys.executable
-        if exe.replace(".", "").isdigit():
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?t?", exe):
             exe = "python" + exe
         target = cls(**json.loads(run([exe, "-I", "-c", _PROBE])))
         if target.impl != "cpython" or target.version[:2] < [3, 11]:
@@ -147,21 +148,29 @@ class Target:
     def free_threaded(self) -> bool:
         return bool(self.config.get("Py_GIL_DISABLED"))
 
-    def use_abi3(self, setting: bool | None) -> bool:
+    def abi3_minor(self, setting: bool | str | None) -> int | None:
         if setting and self.free_threaded:
             raise FibrinError(
                 "abi3 targets GIL CPython. Omit abi3 for a native free-threaded wheel"
             )
-        return not self.free_threaded if setting is None else setting
+        if self.free_threaded or setting is False:
+            return None
+        minimum = int(setting.split(".")[1]) if isinstance(setting, str) else 11
+        if minimum > self.version[1]:
+            raise FibrinError(
+                f"abi3 for CPython 3.{minimum}+ needs headers from 3.{minimum} or newer"
+            )
+        return minimum
 
-    def suffix(self, abi3: bool | None) -> str:
-        return ".abi3.so" if self.use_abi3(abi3) else self.config["EXT_SUFFIX"]
+    def suffix(self, abi3: bool | str | None) -> str:
+        return ".abi3.so" if self.abi3_minor(abi3) else self.config["EXT_SUFFIX"]
 
-    def tag(self, abi3: bool | None) -> str:
+    def tag(self, abi3: bool | str | None) -> str:
         version = f"cp{self.version[0]}{self.version[1]}"
+        minor = self.abi3_minor(abi3)
         tag = (
-            "cp311-abi3"
-            if self.use_abi3(abi3)
+            f"cp3{minor}-abi3"
+            if minor
             else f"{version}-{version}{'t' if self.free_threaded else ''}"
         )
         plat = self.wheel_platform.replace("-", "_").replace(".", "_")
@@ -181,10 +190,12 @@ class Target:
             flags.append("-mmacosx-version-min=15.0")
         return flags
 
-    def extension_flags(self, abi3: bool | None, leaf: str, work: Path, strip: bool) -> list[str]:
+    def extension_flags(
+        self, abi3: bool | str | None, leaf: str, work: Path, strip: bool
+    ) -> list[str]:
         flags = self.headers()
-        if self.use_abi3(abi3):
-            flags.append("-DPy_LIMITED_API=0x030b0000")
+        if minor := self.abi3_minor(abi3):
+            flags.append(f"-DPy_LIMITED_API=0x03{minor:02x}0000")
         if self.platform == "darwin":
             flags += [
                 "-bundle",

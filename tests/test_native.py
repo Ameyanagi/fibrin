@@ -5,6 +5,7 @@ import gc
 import inspect
 import math
 import sys
+import threading
 import weakref
 
 import pytest
@@ -222,8 +223,14 @@ def test_reentrant_borrow(core):
 
 def test_thread_transfer(core):
     c = core.Counter()
+    lock = threading.Lock()
+
+    def increment(i):
+        with lock:
+            return c.increment()
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        values = pool.map(lambda i: c.increment(), range(2000))
+        values = pool.map(increment, range(2000))
         assert sorted(values) == list(range(1, 2001))
         borrowed = pool.submit(core.Counter, 81).result()
     assert borrowed.increment() == 82

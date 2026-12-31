@@ -107,9 +107,12 @@ int32_t fb_prepare_links(const uint64_t *refs, size_t count) {
 void fb_commit_links(void) {
     FbFrame *f = fb_frame;
     if (!f->guard) return;
-    PyObject *old = f->guard->links;
+    PyObject *old;
+    FB_BEGIN_ACCESS((PyObject *)f->guard);
+    old = f->guard->links;
     f->guard->links = f->pending_links;
     f->pending_links = NULL;
+    FB_END_ACCESS();
     Py_XDECREF(old);
 }
 
@@ -144,11 +147,19 @@ FbRef fb_instance(uint64_t tag, uint64_t handle, const uint64_t *refs, size_t co
     return token;
 }
 
-int fb_instance_traverse(PyObject *self, visitproc visit, void *arg) {
+static int visit_fields(PyObject *self, visitproc visit, void *arg) {
     Py_VISIT(Py_TYPE(self));
     Py_VISIT(((FbInstance *)self)->links);
     Py_VISIT(((FbInstance *)self)->dict);
     return 0;
+}
+
+int fb_instance_traverse(PyObject *self, visitproc visit, void *arg) {
+    int rc;
+    FB_BEGIN_ACCESS(self);
+    rc = visit_fields(self, visit, arg);
+    FB_END_ACCESS();
+    return rc;
 }
 
 int fb_instance_clear(PyObject *self) {

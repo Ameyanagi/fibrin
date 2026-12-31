@@ -82,7 +82,11 @@ int64_t fb_data(FbRef ref, bool binary, uint8_t *out, size_t capacity) {
     Py_buffer view;
     if (PyObject_GetBuffer(o, &view, PyBUF_FULL_RO) < 0) return -1;
     Py_ssize_t n = view.len;
-    if (capacity && capacity == (size_t)n && PyBuffer_ToContiguous(out, &view, n, 'C') < 0) n = -1;
+    if (capacity && capacity == (size_t)n) {
+        FB_BEGIN_ACCESS(fb_buffer_owner(view.obj));
+        if (PyBuffer_ToContiguous(out, &view, n, 'C') < 0) n = -1;
+        FB_END_ACCESS();
+    }
     PyBuffer_Release(&view);
     return n;
 }
@@ -174,7 +178,9 @@ FbRef fb_call(FbRef ref, const FbRef *items, size_t n, FbRef kwargs) {
     }
     PyObject *args = sequence(items, n, true);
     if (!args) return 0;
-    PyObject *result = PyObject_Call(o, args, kw);
+    PyObject *keywords = kw ? PyDict_Copy(kw) : NULL;
+    PyObject *result = (!kw || keywords) ? PyObject_Call(o, args, keywords) : NULL;
+    Py_XDECREF(keywords);
     Py_DECREF(args);
     return fb_keep(result);
 }

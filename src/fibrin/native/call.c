@@ -83,7 +83,11 @@ PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObje
     if (!module) return NULL;
     if (Py_EnterRecursiveCall(" while calling Blood")) return NULL;
     PyObject *local[16] = {0}, *rest = NULL, *extras = NULL, *result = NULL;
+    /* PyDict_Next borrows the values. An unshared snapshot keeps them
+     * alive even if a converter calls Python or another thread runs. */
+    PyObject *keywords = kwargs ? PyDict_Copy(kwargs) : NULL;
     PyObject **bound = local;
+    if (kwargs && !keywords) goto done;
     if (call->count > 16) {
         bound = PyMem_Calloc(call->count, sizeof(*bound));
         if (!bound) {
@@ -91,7 +95,7 @@ PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObje
             goto done;
         }
     }
-    if (bind(call, args, kwargs, bound, &rest, &extras) < 0) goto done;
+    if (bind(call, args, keywords, bound, &rest, &extras) < 0) goto done;
     FbFrame frame;
     fb_begin(&frame, module);
     frame.args = bound;
@@ -111,6 +115,7 @@ done:
     if (bound != local) PyMem_Free(bound);
     Py_XDECREF(rest);
     Py_XDECREF(extras);
+    Py_XDECREF(keywords);
     Py_LeaveRecursiveCall();
     return result;
 }

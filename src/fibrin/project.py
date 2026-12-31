@@ -77,10 +77,11 @@ class Project:
     python_source: Path
     toolchain: str = TOOLCHAIN
     explicit: bool = False
-    abi3: bool | None = None
+    abi3: bool | str | None = None
     manifest: Path | None = None
     include: tuple[str, ...] = ()
     doc: str = ""
+    gil_used: bool = False
 
     @property
     def dist_name(self) -> str:
@@ -147,6 +148,7 @@ class Project:
             "explicit",
             "toolchain",
             "abi3",
+            "gil-used",
             "manifest-path",
             "include",
             "doc",
@@ -177,7 +179,13 @@ class Project:
         toolchain = _get(table, "toolchain", TOOLCHAIN, str)
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", toolchain):
             raise FibrinError("toolchain must be a Blood version like 0.0.28")
-        abi3 = _get(table, "abi3", True, bool) if "abi3" in table else None
+        abi3 = table.get("abi3")
+        if (
+            abi3 is not None
+            and type(abi3) is not bool
+            and (not isinstance(abi3, str) or not re.fullmatch(r"3\.1[1-5]", abi3))
+        ):
+            raise FibrinError("abi3 must be true, false or a CPython version from 3.11 to 3.15")
         return cls(
             root,
             metadata,
@@ -191,6 +199,7 @@ class Project:
             manifest,
             tuple(include),
             _get(table, "doc", metadata.description or "", str),
+            _get(table, "gil-used", False, bool),
         )
 
 

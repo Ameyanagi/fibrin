@@ -103,6 +103,16 @@ In Python, `list(Countdown(3))` gives `[3, 2, 1]`. With a `__next__` method, the
 
 Methods work with an isolated snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately.
 
+### Threads and interpreters
+
+Use `/// @py(nogil)` on a computation that needs no Python service. Fibrin converts inputs before detaching from CPython and reattaches before converting results. Use `/// @py(asyncio, nogil)` to return an awaitable that runs the computation on an asyncio worker thread.
+
+On free-threaded CPython 3.13+, the default wheel targets the selected interpreter and imports with the GIL disabled. For example, run `fibrin build --release -i 3.14t` with `python3.14t` on `PATH`. Set `gil-used = true` under `[tool.fibrin]` if your native dependencies require the GIL.
+
+Threads can share instances. Overlapping method calls on a borrowed receiver raise `RuntimeError`. Use a Python lock around updates that must wait for one another. Access to shared mutable buffers also needs synchronization with other writers, especially native libraries.
+
+Standard CPython builds target the 3.11 stable ABI by default. Set `abi3 = "3.12"` or a higher minimum under `[tool.fibrin]` to enable the per-interpreter GIL slot. Use `--no-abi3` to compile against the exact interpreter instead. Classes, exceptions and retained objects are local to a module instance. The test suite checks isolated interpreters using Python 3.14's public API. On CPython 3.12.16 we observed crashes during simultaneous creation and destruction of interpreters, including a control that imported only `math`. Create and close interpreters sequentially on that version.
+
 ## Embed Python
 
 ```sh
@@ -135,7 +145,7 @@ The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed 
 
 - Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, fieldless enums, structs, and dynamic Python objects.
 - Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
-- CPython's 3.11 stable ABI by default on standard builds. Use `--no-abi3` for an interpreter-specific extension. Free-threaded interpreters currently use version-specific wheels and enable the GIL on import.
+- Standard CPython stable ABI from 3.11, version-specific builds, free-threaded CPython, and per-interpreter state.
 - Native builds only. Linux wheels carry a local platform tag and need a portability audit before distribution on PyPI. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage are outside this first implementation.
 
 ## Development

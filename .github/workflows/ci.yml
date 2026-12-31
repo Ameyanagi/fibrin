@@ -20,6 +20,7 @@ jobs:
         include:
           - {os: ubuntu-24.04, python: '3.11'}
           - {os: ubuntu-24.04, python: '3.14'}
+          - {os: ubuntu-24.04, python: '3.14t'}
           - {os: ubuntu-24.04, python: '3.15'}
           - {os: ubuntu-24.04-arm, python: '3.13'}
           - {os: macos-15, python: '3.14'}
@@ -66,12 +67,17 @@ jobs:
           PYTHONMALLOC=debug python -X dev -m pytest -q
           fibrin test examples/hello
           fibrin run examples/embed.blood -- Ada
-      - name: Build from an sdist and verify the stable ABI
+      - name: Build from an sdist and exercise the installed extension
         run: |
           python -m build --no-isolation -o dist examples/hello
-          abi3audit --strict -v dist/*.whl
           python -m pip install dist/*.whl
           python -I -c 'import hello; assert hello.Counter(40).increment(2) == 42'
+      - name: Verify the stable ABI
+        if: "!endsWith(matrix.python, 't')"
+        run: abi3audit --strict -v dist/*.whl
+      - name: Verify that importing the wheel preserves free threading
+        if: endsWith(matrix.python, 't')
+        run: python -I -Werror -c 'import hello, sys; assert not sys._is_gil_enabled()'
       - name: Check Python frontend
         if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
         run: |
