@@ -1,0 +1,60 @@
+namespace py
+
+/// A PEP 3118 buffer pinned until the current call finishes. Access uses
+/// byte offsets, with shape, strides and format available for typed code.
+@derive(Copy)
+pub struct Buffer {
+    priv view_id: u64
+}
+
+pub fn Object.buffer(o: Object) -> Buffer needs { Python } fails { Error } {
+    let id = Python.buffer_ref(o.id)
+    if id == 0 { fail capture() }
+    Buffer { view_id: id }
+}
+
+priv fn info(b: Buffer, field: u64, dim: u64) -> u64 needs { Python } fails { Error } {
+    let result = Python.buffer_info(b.view_id, field, dim)
+    if result < 0 { fail capture() }
+    result.to_u64()
+}
+
+pub fn Buffer.nbytes(b: Buffer) -> u64 needs { Python } fails { Error } { info(b, 0, 0)? }
+pub fn Buffer.itemsize(b: Buffer) -> u64 needs { Python } fails { Error } { info(b, 1, 0)? }
+pub fn Buffer.ndim(b: Buffer) -> u64 needs { Python } fails { Error } { info(b, 2, 0)? }
+pub fn Buffer.readonly(b: Buffer) -> bool needs { Python } fails { Error } { info(b, 3, 0)? != 0 }
+pub fn Buffer.contiguous(b: Buffer) -> bool needs { Python } fails { Error } { info(b, 4, 0)? != 0 }
+
+pub fn Buffer.shape(b: Buffer) -> Vec<u64> needs { Python } fails { Error } {
+    let shape: Vec<u64> = []
+    for i in 0..b.ndim()? { shape.push(info(b, 5, i)?) }
+    shape
+}
+
+pub fn Buffer.strides(b: Buffer) -> Vec<i64> needs { Python } fails { Error } {
+    let strides: Vec<i64> = []
+    for i in 0..b.ndim()? { strides.push(Python.buffer_info(b.view_id, 6, i)) }
+    strides
+}
+
+pub fn Buffer.format(b: Buffer) -> str needs { Python } fails { Error } {
+    checked(Python.buffer_format(b.view_id))?.as_str()?
+}
+
+pub fn Buffer.read(b: Buffer, offset: u64, mut out: [u8]) needs { Python } fails { Error } {
+    check(Python.buffer_read(b.view_id, offset, mut out))?
+}
+
+pub fn Buffer.write(b: Buffer, offset: u64, data: [u8]) needs { Python } fails { Error } {
+    check(Python.buffer_write(b.view_id, offset, data))?
+}
+
+pub fn Buffer.get(b: Buffer, offset: u64) -> u8 needs { Python } fails { Error } {
+    let out = [0u8]
+    b.read(offset, mut out)?
+    out[0]
+}
+
+pub fn Buffer.set(b: Buffer, offset: u64, value: u8) needs { Python } fails { Error } {
+    b.write(offset, [value])?
+}

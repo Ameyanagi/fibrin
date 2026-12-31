@@ -1,0 +1,134 @@
+namespace py
+
+/// Import any installed module in the current interpreter.
+pub fn import_module(name: str) -> Object needs { Python } fails { Error } {
+    checked(Python.import_name(name))?
+}
+
+/// The current extension, or __main__ while embedding.
+pub fn module() -> Object needs { Python } fails { Error } {
+    checked(Python.current_module())?
+}
+
+pub fn builtin(name: str) -> Object needs { Python } fails { Error } {
+    import_module("builtins")?.getattr(name)?
+}
+
+pub fn Object.getattr(o: Object, name: str) -> Object needs { Python } fails { Error } {
+    checked(Python.attribute(o.id, name))?
+}
+
+pub fn Object.setattr(o: Object, name: str, value: Object) needs { Python } fails { Error } {
+    check(Python.assign_attribute(o.id, name, value.id))?
+}
+
+pub fn Object.delattr(o: Object, name: str) needs { Python } fails { Error } {
+    check(Python.assign_attribute(o.id, name, 0))?
+}
+
+pub fn Object.hasattr(o: Object, name: str) -> bool needs { Python } fails { Error } {
+    builtin("hasattr")?.call([o, string(name)?])?.as_bool()?
+}
+
+pub fn Object.get(o: Object, key: Object) -> Object needs { Python } fails { Error } {
+    checked(Python.item(o.id, key.id))?
+}
+
+pub fn Object.at(o: Object, index: i64) -> Object needs { Python } fails { Error } {
+    o.get(int(index)?)?
+}
+
+pub fn Object.set(o: Object, key: Object, value: Object) needs { Python } fails { Error } {
+    check(Python.assign_item(o.id, key.id, value.id))?
+}
+
+pub fn Object.delete(o: Object, key: Object) needs { Python } fails { Error } {
+    check(Python.assign_item(o.id, key.id, 0))?
+}
+
+priv fn ids(items: [Object]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(items.len())
+    for item in items { out.push(item.id) }
+    out
+}
+
+pub fn Object.call(o: Object, args: [Object]) -> Object needs { Python } fails { Error } {
+    checked(Python.invoke(o.id, ids(args), 0))?
+}
+
+pub fn Object.call_kw(o: Object, args: [Object], kwargs: Object) -> Object needs { Python } fails { Error } {
+    checked(Python.invoke(o.id, ids(args), kwargs.id))?
+}
+
+pub fn Object.method(o: Object, name: str, args: [Object]) -> Object needs { Python } fails { Error } {
+    o.getattr(name)?.call(args)?
+}
+
+pub fn Object.method_kw(o: Object, name: str, args: [Object], kwargs: Object) -> Object needs { Python } fails { Error } {
+    o.getattr(name)?.call_kw(args, kwargs)?
+}
+
+pub fn Object.is_instance(o: Object, cls: Object) -> bool needs { Python } fails { Error } {
+    builtin("isinstance")?.call([o, cls])?.as_bool()?
+}
+
+pub fn Object.is_callable(o: Object) -> bool needs { Python } fails { Error } {
+    builtin("callable")?.call([o])?.as_bool()?
+}
+
+@derive(Copy)
+pub enum Compare { Lt, Le, Eq, Ne, Gt, Ge }
+
+pub fn Object.compare(o: Object, other: Object, op: Compare) -> bool needs { Python } fails { Error } {
+    let code: i32 = match op {
+        .Lt => 0, .Le => 1, .Eq => 2, .Ne => 3, .Gt => 4, .Ge => 5
+    }
+    flag(Python.compare(o.id, other.id, code))?
+}
+
+pub fn Object.equals(o: Object, other: Object) -> bool needs { Python } fails { Error } {
+    o.compare(other, .Eq)?
+}
+
+pub fn list(items: [Object]) -> Object needs { Python } fails { Error } {
+    checked(Python.sequence(ids(items), false))?
+}
+
+pub fn tuple(items: [Object]) -> Object needs { Python } fails { Error } {
+    checked(Python.sequence(ids(items), true))?
+}
+
+pub fn dict() -> Object needs { Python } fails { Error } {
+    checked(Python.dictionary())?
+}
+
+pub fn Object.append(o: Object, item: Object) needs { Python } fails { Error } {
+    check(Python.append_item(o.id, item.id))?
+}
+
+pub fn Object.iter(o: Object) -> Object needs { Python } fails { Error } {
+    checked(Python.iterator(o.id))?
+}
+
+pub fn Object.next(o: Object) -> Option<Object> needs { Python } fails { Error } {
+    let id = 0u64
+    check(Python.advance(o.id, mut id))?
+    if id == 0 { .None } else { .Some(Object { id }) }
+}
+
+/// Evaluate trusted Python code in the active module's globals.
+pub fn eval(expr: str) -> Object needs { Python } fails { Error } {
+    eval_in(expr, module()?.getattr("__dict__")?)?
+}
+
+pub fn eval_in(expr: str, globals: Object) -> Object needs { Python } fails { Error } {
+    builtin("eval")?.call([string(expr)?, globals])?
+}
+
+pub fn exec(code: str) needs { Python } fails { Error } {
+    exec_in(code, module()?.getattr("__dict__")?)?
+}
+
+pub fn exec_in(code: str, globals: Object) needs { Python } fails { Error } {
+    let _ = builtin("exec")?.call([string(code)?, globals])?
+}

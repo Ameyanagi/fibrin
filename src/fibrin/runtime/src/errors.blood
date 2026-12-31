@@ -1,0 +1,54 @@
+namespace py
+
+/// An exception from CPython keeps its original type, value and traceback.
+/// Blood errors can be constructed without access to the Python interpreter.
+pub struct Error {
+    priv cause: u64 = 0
+    kind: str
+    message: str
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) {
+        out.push(e.kind)
+        out.push(": ")
+        out.push(e.message)
+    }
+}
+
+pub fn exception(kind: str, message: str) -> Error {
+    Error { kind: kind.clone(), message: message.clone() }
+}
+
+pub fn value_error(message: str) -> Error { exception("ValueError", message) }
+pub fn type_error(message: str) -> Error { exception("TypeError", message) }
+pub fn runtime_error(message: str) -> Error { exception("RuntimeError", message) }
+pub fn index_error(message: str) -> Error { exception("IndexError", message) }
+pub fn key_error(message: str) -> Error { exception("KeyError", message) }
+pub fn overflow_error(message: str) -> Error { exception("OverflowError", message) }
+pub fn stop_iteration() -> Error { exception("StopIteration", "") }
+
+priv fn capture() -> Error needs { Python } {
+    let cause = Python.capture()
+    Error { cause, kind: "PythonError", message: "exception in Python" }
+}
+
+/// Available for an error originating in Python, including a callback failure.
+pub fn Error.value(e: Error) -> Option<Object> {
+    if e.cause == 0 { .None } else { .Some(Object { id: e.cause }) }
+}
+
+pub fn Error.describe(e: Error) -> str needs { Python } fails { Error } {
+    if e.value() is .Some(o) { return o.to_string()? }
+    e.message.clone()
+}
+
+pub fn Error.matches(e: Error, name: str) -> bool needs { Python } fails { Error } {
+    if e.value() is .Some(o) { return o.is_instance(builtin(name)?)? }
+    e.kind == name
+}
+
+pub fn Error.raise(e: Error) -> u64 needs { Python } {
+    Python.restore(e.cause, e.kind, e.message)
+    0
+}

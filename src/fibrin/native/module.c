@@ -1,0 +1,134 @@
+#include "module.h"
+
+/* Resolve ownership through the defining module, even if a subclass lives
+ * in a different Python package. No global PyObject* crosses interpreters. */
+PyObject *fb_owner(PyTypeObject *type, PyModuleDef *def) {
+#if !defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030d0000
+    return PyType_GetModuleByDef(type, def);
+#else
+    PyObject *module = PyType_GetModule(type);
+    if (module && PyModule_GetDef(module) == def) return module;
+    if (PyErr_Occurred() && !PyErr_ExceptionMatches(PyExc_TypeError)) return NULL;
+    PyErr_Clear();
+    PyObject *mro = PyObject_GetAttrString((PyObject *)type, "__mro__");
+    if (!mro) return NULL;
+    module = NULL;
+    if (PyTuple_Check(mro)) {
+        Py_ssize_t n = PyTuple_Size(mro);
+        for (Py_ssize_t i = 1; i < n; i++) {
+            PyObject *base = PyTuple_GetItem(mro, i);
+            if (!PyType_Check(base) || !PyType_IsSubtype(type, (PyTypeObject *)base)) continue;
+            PyObject *owner = PyType_GetModule((PyTypeObject *)base);
+            if (owner && PyModule_GetDef(owner) == def) {
+                module = owner;
+                break;
+            }
+            if (PyErr_Occurred() && !PyErr_ExceptionMatches(PyExc_TypeError)) break;
+            PyErr_Clear();
+        }
+    }
+    Py_DECREF(mro);
+    if (!module && !PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "expected a Fibrin class");
+    return module;
+#endif
+}
+
+static PyObject *make_enum(PyObject *m, const FbTypeSpec *spec) {
+    PyObject *enums = PyImport_ImportModule("enum");
+    if (!enums) return NULL;
+    PyObject *base = PyObject_GetAttrString(enums, spec->int_enum ? "IntEnum" : "Enum");
+    Py_DECREF(enums);
+    if (!base) return NULL;
+    PyObject *type = PyObject_CallFunction(base, "ss", spec->name, spec->members);
+    Py_DECREF(base);
+    if (!type) return NULL;
+    PyObject *module = PyModule_GetNameObject(m);
+    if (!module || PyObject_SetAttrString(type, "__module__", module) < 0) Py_CLEAR(type);
+    Py_XDECREF(module);
+    if (type && spec->doc && *spec->doc) {
+        PyObject *doc = PyUnicode_FromString(spec->doc);
+        if (!doc || PyObject_SetAttrString(type, "__doc__", doc) < 0) Py_CLEAR(type);
+        Py_XDECREF(doc);
+    }
+    return type;
+}
+
+static int register_error(PyObject *m, const FbException *spec) {
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    if (!builtins) return -1;
+    PyObject *base = PyObject_GetAttrString(builtins, spec->base);
+    Py_DECREF(builtins);
+    if (!base) return -1;
+    const char *module = PyModule_GetName(m);
+    PyObject *name = module ? PyUnicode_FromFormat("%s.%s", module, spec->name) : NULL;
+    const char *qualified = name ? PyUnicode_AsUTF8AndSize(name, NULL) : NULL;
+    PyObject *cls = qualified ? PyErr_NewExceptionWithDoc(qualified, spec->doc, base, NULL) : NULL;
+    Py_XDECREF(name);
+    Py_DECREF(base);
+    if (!cls) return -1;
+    int rc = PyModule_AddObjectRef(m, spec->name, cls);
+    Py_DECREF(cls);
+    return rc;
+}
+
+int fb_module_exec(PyObject *m, const FbModule *module) {
+    FbState *state = PyModule_GetState(m);
+    if (!state) return -1;
+    if (state->types) return 0;
+    state->types = PyMem_Calloc(module->type_count + 1, sizeof(FbType));
+    if (!state->types) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    state->count = module->type_count;
+    if (PyModule_AddStringConstant(m, "__version__", module->version) < 0) return -1;
+    for (const FbException *error = module->exceptions; error && error->name; error++)
+        if (register_error(m, error) < 0) return -1;
+    for (size_t i = 0; i < state->count; i++) {
+        const FbTypeSpec *spec = &module->types[i];
+        PyObject *type =
+            spec->spec ? PyType_FromModuleAndSpec(m, spec->spec, NULL) : make_enum(m, spec);
+        if (!type) return -1;
+        state->types[i] = (FbType){type, spec->drop};
+        if (PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
+    }
+    for (const FbConstant *c = module->constants; c && c->name; c++) {
+        PyObject *value = fb_invoke(c->call, m, NULL, NULL, NULL, NULL);
+        if (!value) return -1;
+        int rc = PyModule_AddObjectRef(m, c->name, value);
+        Py_DECREF(value);
+        if (rc < 0) return -1;
+    }
+    if (module->init) {
+        PyObject *result = fb_invoke(module->init, m, NULL, NULL, NULL, NULL);
+        if (!result) return -1;
+        Py_DECREF(result);
+    }
+    return 0;
+}
+
+int fb_module_traverse(PyObject *module, visitproc visit, void *arg) {
+    FbState *state = PyModule_GetState(module);
+    if (state)
+        for (size_t i = 0; i < state->count; i++)
+            Py_VISIT(state->types[i].type);
+    return 0;
+}
+
+int fb_module_clear(PyObject *module) {
+    FbState *state = PyModule_GetState(module);
+    if (state)
+        for (size_t i = 0; i < state->count; i++)
+            Py_CLEAR(state->types[i].type);
+    return 0;
+}
+
+void fb_module_free(void *module) {
+    FbState *state = PyModule_GetState((PyObject *)module);
+    if (state) {
+        fb_module_clear((PyObject *)module);
+        PyMem_Free(state->types);
+        state->types = NULL;
+        state->count = 0;
+    }
+}

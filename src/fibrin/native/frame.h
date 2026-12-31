@@ -1,0 +1,56 @@
+#ifndef FIBRIN_FRAME_H
+#define FIBRIN_FRAME_H
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdatomic.h>
+#include "fibrin_api.h"
+
+typedef uint64_t FbRef;
+typedef FbRef (*FbEntry)(void);
+typedef void (*FbDrop)(uint64_t);
+
+typedef struct {
+    PyObject_HEAD uint64_t handle;
+    FbDrop drop;
+} FbInstance;
+
+typedef struct {
+    PyObject *type;
+    FbDrop drop;
+} FbType;
+
+typedef struct {
+    FbType *types;
+    size_t count;
+} FbState;
+
+/* A frame borrows the module, receiver, bound arguments and optional class.
+ * All new references are owned by its local table. Even a Blood trap returns
+ * to fb_finish, which releases the table after saving the result/exception. */
+typedef struct FbFrame {
+    struct FbFrame *parent;
+    PyObject *module;
+    FbState *state;
+    PyObject *receiver;
+    PyObject *requested_type;
+    PyObject **args;
+    size_t nargs;
+    FbRef base;
+    size_t used, capacity;
+    PyObject **objects;
+    PyObject *small[16];
+    PyThreadState *detached;
+} FbFrame;
+
+extern _Thread_local FbFrame *fb_frame;
+void fb_begin(FbFrame *frame, PyObject *module);
+PyObject *fb_finish(FbFrame *frame, FbRef result);
+void fb_trap(void);
+FbRef fb_keep(PyObject *owned);
+PyObject *fb_lookup(FbRef ref);
+void fb_detach(void);
+void fb_attach(void);
+#endif

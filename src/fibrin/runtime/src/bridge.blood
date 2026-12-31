@@ -1,0 +1,89 @@
+namespace py
+
+// The generated adapter is the only caller of these entry points. A result is
+// either a nonzero scoped reference or zero with a Python error set.
+pub fn finish(result: Result<Object, Error>) -> u64 needs { Python } {
+    match result { .Ok(v) => v.id, .Err(e) => e.raise() }
+}
+
+pub fn arg(i: u64) -> Object needs { Python } fails { Error } {
+    checked(Python.argument(i))?
+}
+
+pub fn supplied(i: u64) -> bool needs { Python } {
+    Python.provided(i)
+}
+
+pub fn receiver() -> Object needs { Python } fails { Error } {
+    checked(Python.receiver())?
+}
+
+pub fn class_type(tag: u64) -> Object needs { Python } fails { Error } {
+    checked(Python.type_ref(tag))?
+}
+
+pub fn Object.handle(o: Object, tag: u64) -> u64 needs { Python } fails { Error } {
+    let id = Python.native(o.id, tag)
+    if id == 0 { fail capture() }
+    id
+}
+
+pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T) -> Object needs { Python } fails { Error } {
+    let .Ok(id) = std.hot.try_box_new_shared(move v) else {
+        fail exception("MemoryError", "cannot allocate a Blood instance")
+    }
+    let ref_id = Python.instance(tag, id)
+    if ref_id == 0 {
+        let _ = std.hot.try_box_drop<T>(id)
+        fail capture()
+    }
+    Object { id: ref_id }
+}
+
+pub fn busy() -> Error {
+    runtime_error("Blood instance is already borrowed or has been released")
+}
+
+pub fn Object.as_i8(o: Object) -> i8 needs { Python } fails { Error } {
+    let n = o.as_i64()?
+    if n < -128 || n > 127 { fail overflow_error("integer outside i8 range") }
+    n.to_i8()
+}
+
+pub fn Object.as_i16(o: Object) -> i16 needs { Python } fails { Error } {
+    let n = o.as_i64()?
+    if n < -32768 || n > 32767 { fail overflow_error("integer outside i16 range") }
+    n.to_i16()
+}
+
+pub fn Object.as_i32(o: Object) -> i32 needs { Python } fails { Error } {
+    let n = o.as_i64()?
+    if n < -2147483648 || n > 2147483647 { fail overflow_error("integer outside i32 range") }
+    n.to_i32()
+}
+
+pub fn Object.as_u8(o: Object) -> u8 needs { Python } fails { Error } {
+    let n = o.as_u64()?
+    if n > 255 { fail overflow_error("integer outside u8 range") }
+    n.to_u8()
+}
+
+pub fn Object.as_u16(o: Object) -> u16 needs { Python } fails { Error } {
+    let n = o.as_u64()?
+    if n > 65535 { fail overflow_error("integer outside u16 range") }
+    n.to_u16()
+}
+
+pub fn Object.as_u32(o: Object) -> u32 needs { Python } fails { Error } {
+    let n = o.as_u64()?
+    if n > 4294967295 { fail overflow_error("integer outside u32 range") }
+    n.to_u32()
+}
+
+pub fn Object.as_f32(o: Object) -> f32 needs { Python } fails { Error } {
+    let n = o.as_f64()?
+    if n.is_finite() && (n < std.f32.MIN.to_f64() || n > std.f32.MAX.to_f64()) {
+        fail overflow_error("float outside f32 range")
+    }
+    n.to_f32()
+}
