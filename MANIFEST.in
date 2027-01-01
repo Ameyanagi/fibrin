@@ -1,0 +1,7 @@
+include .clang-format .github/workflows/ci.yml mkdocs.yml tools/docs.py
+include docs/*.md docs/assets/*.css docs/assets/*.svg
+include benchmarks/pyproject.toml benchmarks/run.py benchmarks/src/*.blood
+include examples/*.blood examples/*/pyproject.toml examples/*/README.md
+include examples/*/package.blood examples/*/package.lock
+include examples/*/src/*.blood examples/*/tests/*.py
+include tests/*.py tests/fixtures/*/pyproject.toml tests/fixtures/*/src/*.blood

@@ -114,4 +114,14 @@ jobs:
           ruff check src tests benchmarks tools
           ruff format --check src tests benchmarks tools
           mypy src/fibrin
+      - name: Check the tools, examples and docs shipped in the Fibrin sdist
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.14'
+        run: |
+          python -m build -o build/release
+          mkdir build/unpacked
+          tar -xzf build/release/fibrin-*.tar.gz -C build/unpacked --strip-components=1
+          cd build/unpacked
           mkdocs build --strict
+          fibrin check tests/fixtures/core --offline
+          fibrin check tests/fixtures/arrays --offline
+          fibrin check benchmarks --offline
