@@ -207,7 +207,13 @@ def _test(
     if runner == "auto":
         probe = "import importlib.util; print('pytest' if importlib.util.find_spec('pytest') else 'unittest')"
         runner = run([*python, "-c", probe], cwd=project.root, env=env).strip()
-    args = ["pytest"] if runner == "pytest" else ["unittest", "discover", "-s", "tests"]
+    if runner == "pytest":
+        # Pytest's default prepend mode can move the checkout ahead of the
+        # wheel when the tests themselves are a package.
+        args = ["pytest", "--import-mode=append"]
+    else:
+        start = "tests" if (project.root / "tests").is_dir() else "."
+        args = ["unittest", "discover", "-s", start]
     return subprocess.call([*python, "-m", *args, *extra], cwd=project.root, env=env)
 
 

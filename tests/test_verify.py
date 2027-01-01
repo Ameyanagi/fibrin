@@ -34,6 +34,21 @@ def test_blood_failure_prevents_python_execution(tmp_path, capfd):
     assert "Python stage ran" not in out + err
 
 
+@pytest.mark.parametrize("runner", ["pytest", "unittest"])
+@pytest.mark.parametrize("layout", ["root", "package"])
+def test_runner_uses_fresh_wheel(tmp_path, capfd, runner, layout):
+    root = create(tmp_path / "current_build")
+    (root / "current_build.py").write_text("raise RuntimeError('stale checkout')\n")
+    if layout == "root":
+        (root / "tests/test_add.py").rename(root / "test_add.py")
+        (root / "tests").rmdir()
+    else:
+        (root / "tests/__init__.py").touch()
+    assert main(["test", str(root), "--runner", runner]) == 0
+    out, err = capfd.readouterr()
+    assert "2 passed" in out if runner == "pytest" else "Ran 2 tests" in err
+
+
 def test_staged_package_contains_only_its_own_tests(tmp_path, capfd):
     root = create(tmp_path / "no_native_tests")
     (root / "src/lib.blood").write_text("pub fn add(a: i64, b: i64) -> i64 { a + b }\n")

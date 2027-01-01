@@ -11,7 +11,9 @@ fibrin verify examples/arrays --blood-only --engine vm --seeds 10:20
 fibrin verify examples/arrays --blood-only -k "squared length" --seed 12
 ```
 
-Use `--engine native` to test compiled code, `--engine vm` for the interpreter or `--engine both` for compatible suites. The default lets Blood select the engine. `--release` optimizes native tests and the wheel. Arguments after `--` go to pytest or unittest. Use `fibrin test` for the Python stage alone.
+Use `--engine native` to test compiled code, `--engine vm` for the interpreter or `--engine both` for compatible suites. The default lets Blood select the engine. `--release` optimizes native tests and the wheel. Use `fibrin test` for the Python stage alone.
+
+Fibrin uses pytest when installed and otherwise runs unittest discovery in `tests/` or the project root. Select a runner with `--runner pytest` or `--runner unittest`. Arguments after `--` go to that runner. Pytest uses `--import-mode=append` by default to keep the fresh wheel ahead of older builds in the checkout. Install your test dependencies in the selected environment before running either command.
 
 New projects include a seeded Blood test. For shrinking and generated data, add `verify` to `test_deps` in the selected `package.blood` and keep `package.lock` with it. See the [example manifest](../examples/arrays/package.blood) and [properties](../examples/arrays/src/vectors_tests.blood). The first run needs the package available locally or online. After that, `--offline` prevents Blood from fetching dependencies.
 
