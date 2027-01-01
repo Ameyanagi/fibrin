@@ -251,7 +251,7 @@ PyObject *fb_lookup(FbRef ref) {
             if (value) return value;
         }
     }
-    if (f && (f->roots || f->borrowed_links)) {
+    if (f && f->nroots) {
         PyObject *value = fb_lookup_root(f, ref);
         if (value || PyErr_Occurred()) return value;
     }
@@ -335,8 +335,11 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
     PyObject *getcurrent = active.getcurrent;
     active = f->previous;
     Py_XDECREF(getcurrent);
+    Py_XDECREF(f->guard_object);
+    Py_XDECREF(f->snapshot_object);
     Py_XDECREF(f->pending_links);
-    Py_XDECREF(f->roots);
+    for (size_t i = 0; i < f->nroots; i++)
+        Py_DECREF(f->roots[i]);
     Py_XDECREF(f->borrowed_links);
     while (f->used)
         Py_DECREF(f->objects[--f->used].value);

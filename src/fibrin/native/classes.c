@@ -1,5 +1,6 @@
 #include "frame.h"
 #include <limits.h>
+#include <stdlib.h>
 
 #ifdef Py_TARGET_ABI3T
 /* abi3t makes PyObject opaque. The type owns a block of relative data
@@ -65,65 +66,111 @@ int64_t fb_variant_tag(FbRef ref, uint64_t parent) {
     return -1;
 }
 
-/* Only the handles actually stored in a Blood value survive the call.
- * Immutable tuples keep these roots visible to CPython's cycle collector
- * without exposing a mutable handle table through gc.get_referents(). */
-static PyObject *capture_links(const uint64_t *refs, size_t count) {
-    if (count > PY_SSIZE_T_MAX / 2) return PyErr_NoMemory();
-    PyObject *links = PyTuple_New((Py_ssize_t)(count * 2));
+/* Only the handles stored in a Blood value survive the call. A tuple keeps
+ * all objects visible to CPython's cycle collector. Its first element is a
+ * single token or an immutable packed index ordered by token. Repeated reads
+ * borrow the same index, even if a callback publishes an updated instance. */
+static FbRef unpack_key(const char *keys, size_t i) {
+    FbRef ref;
+    memcpy(&ref, keys + i * sizeof(ref), sizeof(ref));
+    return ref;
+}
+
+static int compare_keys(const void *left, const void *right) {
+    FbRef a = unpack_key(left, 0);
+    FbRef b = unpack_key(right, 0);
+    return (a > b) - (a < b);
+}
+
+static PyObject *capture_links(const FbRef *refs, size_t count) {
+    if (count > PY_SSIZE_T_MAX / sizeof(*refs)) return PyErr_NoMemory();
+    PyObject *links = PyTuple_New((Py_ssize_t)count + 1);
     if (!links) return NULL;
-    for (size_t i = 0; i < count; i++) {
-        PyObject *obj = fb_lookup(refs[i]);
-        PyObject *key = obj ? PyLong_FromUnsignedLongLong(refs[i]) : NULL;
-        Py_ssize_t n = (Py_ssize_t)(i * 2);
-        if (!key || PyTuple_SetItem(links, n, key) < 0 ||
-            PyTuple_SetItem(links, n + 1, Py_NewRef(obj)) < 0) {
-            Py_DECREF(links);
-            return NULL;
+    char *keys = NULL;
+    PyObject *index;
+    if (count == 1) {
+        index = PyLong_FromUnsignedLongLong(refs[0]);
+    } else {
+        size_t bytes = count * sizeof(*refs);
+        index = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)bytes);
+        if (index) {
+            keys = PyBytes_AsString(index);
+            memcpy(keys, refs, bytes);
+            /* The common case is objects from a single ordered input. */
+            for (size_t i = 1; i < count; i++) {
+                if (refs[i] < refs[i - 1]) {
+                    qsort(keys, count, sizeof(*refs), compare_keys);
+                    break;
+                }
+            }
         }
     }
-    return links;
-}
-
-static int index_links(FbFrame *f, PyObject *links) {
-    if (!f->borrowed_links) f->borrowed_links = PyDict_New();
-    if (!f->borrowed_links) return -1;
-    Py_ssize_t n = PyTuple_Size(links);
-    for (Py_ssize_t i = 0; i < n; i += 2) {
-        PyObject *key = PyTuple_GetItem(links, i);
-        PyObject *value = PyTuple_GetItem(links, i + 1);
-        if (PyDict_SetItem(f->borrowed_links, key, value) < 0) return -1;
+    if (!index || PyTuple_SetItem(links, 0, index) < 0) goto error;
+    for (size_t i = 0; i < count; i++) {
+        PyObject *obj = fb_lookup(keys ? unpack_key(keys, i) : refs[i]);
+        if (!obj || PyTuple_SetItem(links, (Py_ssize_t)i + 1, Py_NewRef(obj)) < 0) goto error;
     }
-    return 0;
+    return links;
+error:
+    Py_DECREF(links);
+    return NULL;
 }
 
-/* Keep the immutable snapshot alive. Most reads touch no Python fields at
- * all, so avoid rebuilding a dictionary proportional to the receiver. */
+static PyObject *lookup_links(PyObject *links, FbRef ref) {
+    size_t n = (size_t)PyTuple_Size(links) - 1;
+    PyObject *index = PyTuple_GetItem(links, 0);
+    if (n == 1) return PyLong_AsUnsignedLongLong(index) == ref ? PyTuple_GetItem(links, 1) : NULL;
+    const char *keys = PyBytes_AsString(index);
+    FbRef first = unpack_key(keys, 0);
+    if (ref < first || ref > unpack_key(keys, n - 1)) return NULL;
+    size_t i = (size_t)(ref - first);
+    if (i < n && unpack_key(keys, i) == ref) return PyTuple_GetItem(links, (Py_ssize_t)i + 1);
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        i = lo + (hi - lo) / 2;
+        FbRef current = unpack_key(keys, i);
+        if (current == ref) return PyTuple_GetItem(links, (Py_ssize_t)i + 1);
+        if (current < ref)
+            lo = i + 1;
+        else
+            hi = i;
+    }
+    return NULL;
+}
+
+/* Keep a few directly borrowed snapshots. For a long sequence of class
+ * arguments, index the excess roots together to avoid a linear search in
+ * the number of instances on every field access. */
 static int borrow_links(PyObject *links) {
+    if (!links) return 0;
     FbFrame *f = fb_frame;
-    if (!links || links == f->roots) return 0;
-    if (!f->roots) {
-        f->roots = Py_NewRef(links);
+    for (size_t i = 0; i < f->nroots; i++) {
+        if (f->roots[i] == links) return 0;
+    }
+    if (f->nroots < FB_INLINE_ROOTS) {
+        f->roots[f->nroots++] = Py_NewRef(links);
         return 0;
     }
-    if (index_links(f, f->roots) < 0) return -1;
-    Py_DECREF(f->roots);
-    f->roots = Py_NewRef(links);
+    if (!f->borrowed_links) f->borrowed_links = PyDict_New();
+    if (!f->borrowed_links) return -1;
+    Py_ssize_t n = PyTuple_Size(links) - 1;
+    PyObject *index = PyTuple_GetItem(links, 0);
+    const char *keys = n == 1 ? NULL : PyBytes_AsString(index);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *key =
+            keys ? PyLong_FromUnsignedLongLong(unpack_key(keys, (size_t)i)) : Py_NewRef(index);
+        if (!key) return -1;
+        int result = PyDict_SetItem(f->borrowed_links, key, PyTuple_GetItem(links, i + 1));
+        Py_DECREF(key);
+        if (result < 0) return -1;
+    }
     return 0;
 }
 
 PyObject *fb_lookup_root(FbFrame *f, FbRef ref) {
-    if (f->roots) {
-        Py_ssize_t n = PyTuple_Size(f->roots);
-        if (n > 16) {
-            if (index_links(f, f->roots) < 0) return NULL;
-            Py_CLEAR(f->roots);
-        } else {
-            for (Py_ssize_t i = 0; i < n; i += 2) {
-                PyObject *key = PyTuple_GetItem(f->roots, i);
-                if (PyLong_AsUnsignedLongLong(key) == ref) return PyTuple_GetItem(f->roots, i + 1);
-            }
-        }
+    for (size_t i = 0; i < f->nroots; i++) {
+        PyObject *value = lookup_links(f->roots[i], ref);
+        if (value) return value;
     }
     if (!f->borrowed_links) return NULL;
     PyObject *key = PyLong_FromUnsignedLongLong(ref);
@@ -171,7 +218,10 @@ uint64_t fb_native(FbRef ref, uint64_t tag, bool guard) {
         return 0;
     }
     *owner = instance;
-    if (guard) fb_frame->guard_object = o;
+    if (guard)
+        fb_frame->guard_object = Py_NewRef(o);
+    else
+        fb_frame->snapshot_object = Py_NewRef(o);
     if (borrow_links(instance->links) < 0) return 0;
     return instance->handle;
 }
@@ -180,6 +230,7 @@ void fb_end_snapshot(void) {
     if (fb_frame->snapshot) {
         atomic_fetch_sub_explicit(&fb_frame->snapshot->borrows, 1, memory_order_release);
         fb_frame->snapshot = NULL;
+        Py_CLEAR(fb_frame->snapshot_object);
     }
 }
 

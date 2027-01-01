@@ -86,7 +86,7 @@ def test_native_copy_preserves_python_identity(core):
     assert other.value is token
 
 
-def test_lazy_reference_index_survives_argument_collection(core):
+def test_reference_index_survives_argument_collection(core):
     items = [Token() for _ in range(350)]
     first, second = core.Cell(items[0]), core.Cell(items[-1])
     assert core.cell_pair(first, second) == (items[0], items[-1])
@@ -99,6 +99,31 @@ def test_lazy_reference_index_survives_argument_collection(core):
     history.replace(None)
     gc.collect()
     assert ref() is None
+
+
+def test_reordered_sparse_and_duplicate_handles(core):
+    items = [Token() for _ in range(9000)]
+    indices = [8999, 12, 8000, 2, 12, 4096, 4095, 2, 100, 8020]
+    history = core.History(items).gather(indices)
+    assert history.all() == [items[i] for i in indices]
+    assert history.gather([1, 1, 0, 0]).all() == [items[12]] * 2 + [items[-1]] * 2
+    assert history.gather([]).all() == []
+    for _ in range(10):
+        assert history.last_after(lambda: None) is items[8020]
+    with pytest.raises(IndexError):
+        history.gather([0, len(indices)])
+
+
+def test_many_native_snapshots_in_an_iterator(core):
+    items = [Token() for _ in range(100)]
+    histories = core.histories(core.History([t, t] if i % 2 else [t]) for i, t in enumerate(items))
+    assert [h.last_after(lambda: None) for h in histories] == items
+    refs = [weakref.ref(item) for item in items]
+    for item, history in zip(items, histories, strict=True):
+        item.history = history
+    del item, history, items, histories
+    gc.collect()
+    assert all(ref() is None for ref in refs)
 
 
 def test_nested_references(core):

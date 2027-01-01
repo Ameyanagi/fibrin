@@ -65,7 +65,7 @@ typedef struct {
     /* -1 for a mutating call, otherwise the number of snapshot readers. */
     atomic_int borrows;
     FbDrop drop;
-    /* An immutable tuple of (token, object) pairs, or NULL. */
+    /* An immutable tuple of (token index, *objects), or NULL. */
     PyObject *links;
     PyObject *weakrefs;
     PyObject *dict;
@@ -97,6 +97,7 @@ typedef struct {
 /* A frame borrows the module, receiver, bound arguments and optional class.
  * All new references are owned by its local table. Even a Blood trap returns
  * to fb_finish, which releases the table after saving the result/exception. */
+#define FB_INLINE_ROOTS 4
 typedef struct FbFrame {
     struct FbFrame *parent;
     PyObject *module;
@@ -115,10 +116,12 @@ typedef struct FbFrame {
     FbInstance *guard;
     PyObject *guard_object;
     FbInstance *snapshot;
-    PyObject *roots;
+    PyObject *snapshot_object;
+    size_t nroots;
     PyObject *borrowed_links;
     PyObject *pending_links;
     FbLocal small[16];
+    PyObject *roots[FB_INLINE_ROOTS];
 } FbFrame;
 
 extern _Thread_local FbFrame *fb_frame;

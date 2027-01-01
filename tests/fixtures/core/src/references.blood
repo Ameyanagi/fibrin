@@ -46,6 +46,17 @@ pub struct History { priv items: Vec<py.Object> }
 pub fn History.new(items: Vec<py.Object>) -> History { History { items: items.clone() } }
 pub fn History.__len__(h: History) -> u64 { h.items.len() }
 pub fn History.replace(mut h: History, item: py.Object) { h.items = [item] }
+pub fn History.gather(h: History, indices: Vec<u64>) -> History fails { py.Error } {
+    let items: Vec<py.Object> = []
+    for i in indices {
+        if i >= h.items.len() { fail py.index_error("outside history") }
+        items.push(h.items[i])
+    }
+    History { items }
+}
+pub fn History.all(h: History) -> Vec<py.Object> { h.items.clone() }
+pub fn histories(move values: Vec<History>) -> Vec<History> { values }
+
 pub fn History.last_after(h: History, f: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
     let _ = f.call([])?
     if h.items.is_empty() { fail py.index_error("empty history") }
