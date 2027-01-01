@@ -48,6 +48,22 @@ assert visit.path == Path("notes.txt")
 
 Paths cross the boundary as filesystem bytes via [`os.fsencode` and `os.fsdecode`](https://docs.python.org/3/library/os.html#os.fsencode). This preserves non-UTF-8 names on Unix. The resulting `Path` applies the normal `pathlib` handling of redundant separators and `.` components. Return `Vec<u8>` when you need the exact bytes.
 
+## Buffer access
+
+Use `py.Buffer` to inspect or change an existing export. `nbytes()`, `itemsize()`, `ndim()`, `format()`, `readonly()`, `shape()` and `strides()` describe the view. Strides are signed byte counts. `contiguous()` checks C order and `fortran_contiguous()` checks Fortran order.
+
+```rust
+pub fn patch(data: py.Buffer, offset: u64, value: u8) needs { py.Python } fails { py.Error } {
+    data.set(offset, value)?
+}
+```
+
+`get` and `set` access a byte. `read(offset, mut out)` and `write(offset, data)` copy a range of bytes. These four operations require C-contiguous storage and check bounds. `to_bytes()` copies any layout in logical C order, including reversed views.
+
+An input view starts with a read request. On the first write Fibrin requests a writable export and checks that the layout still matches. If the exporter allows only one view, take a `py.Object` argument and use `o.buffer_mut()?` to ask for write access immediately. `o.buffer()?` behaves like a `py.Buffer` argument.
+
+Each export ends when its [scope](objects.md) closes. Call `data.release()?` to end it sooner, for example before calling Python code that resizes a `bytearray`. Releasing a view invalidates every copy of that view, including pins. Further access raises `ReferenceError`. A live export keeps storage valid, but does not stop other threads from changing the data. Synchronize concurrent writers.
+
 ## Dates, times and intervals
 
 | Blood | Python | Semantics |

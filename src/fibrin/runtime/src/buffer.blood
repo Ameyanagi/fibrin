@@ -7,10 +7,24 @@ pub struct Buffer {
     priv view_id: u64
 }
 
-pub fn Object.buffer(o: Object) -> Buffer needs { Python } fails { Error } {
-    let id = Python.buffer_ref(o.id)
+priv fn export_buffer(o: Object, writable: bool) -> Buffer needs { Python } fails { Error } {
+    let id = Python.buffer_ref(o.id, writable)
     if id == 0 { fail capture() }
     Buffer { view_id: id }
+}
+
+pub fn Object.buffer(o: Object) -> Buffer needs { Python } fails { Error } {
+    export_buffer(o, false)?
+}
+
+/// Request writable access up front for exporters allowing only one view.
+pub fn Object.buffer_mut(o: Object) -> Buffer needs { Python } fails { Error } {
+    export_buffer(o, true)?
+}
+
+/// End this export immediately. All copies and pins refer to the same view.
+pub fn Buffer.release(b: Buffer) needs { Python } fails { Error } {
+    check(Python.buffer_release(b.view_id))?
 }
 
 /// Keep this view through a checkpoint release, up to the end of this call.
@@ -31,6 +45,7 @@ pub fn Buffer.itemsize(b: Buffer) -> u64 needs { Python } fails { Error } { info
 pub fn Buffer.ndim(b: Buffer) -> u64 needs { Python } fails { Error } { info(b, 2, 0)? }
 pub fn Buffer.readonly(b: Buffer) -> bool needs { Python } fails { Error } { info(b, 3, 0)? != 0 }
 pub fn Buffer.contiguous(b: Buffer) -> bool needs { Python } fails { Error } { info(b, 4, 0)? != 0 }
+pub fn Buffer.fortran_contiguous(b: Buffer) -> bool needs { Python } fails { Error } { info(b, 6, 0)? != 0 }
 
 pub fn Buffer.shape(b: Buffer) -> Vec<u64> needs { Python } fails { Error } {
     let shape: Vec<u64> = []
@@ -40,12 +55,23 @@ pub fn Buffer.shape(b: Buffer) -> Vec<u64> needs { Python } fails { Error } {
 
 pub fn Buffer.strides(b: Buffer) -> Vec<i64> needs { Python } fails { Error } {
     let strides: Vec<i64> = []
-    for i in 0..b.ndim()? { strides.push(Python.buffer_info(b.view_id, 6, i)) }
+    for i in 0..b.ndim()? {
+        let stride = 0i64
+        check(Python.buffer_stride(b.view_id, i, mut stride))?
+        strides.push(stride)
+    }
     strides
 }
 
 pub fn Buffer.format(b: Buffer) -> str needs { Python } fails { Error } {
     checked(Python.buffer_format(b.view_id))?.as_str()?
+}
+
+/// Copy all logical items, in C order, even from a strided view.
+pub fn Buffer.to_bytes(b: Buffer) -> Vec<u8> needs { Python } fails { Error } {
+    let out = Vec.zeroed_u8(b.nbytes()?)
+    check(Python.buffer_copy(b.view_id, mut out))?
+    out
 }
 
 pub fn Buffer.read(b: Buffer, offset: u64, mut out: [u8]) needs { Python } fails { Error } {

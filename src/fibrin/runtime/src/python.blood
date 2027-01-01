@@ -25,7 +25,7 @@ pub extern service Python {
     fn list_i64(values: [i64]) -> u64 = "fb_list_i64"
     fn list_u64(values: [u64]) -> u64 = "fb_list_u64"
     fn list_f64(values: [f64]) -> u64 = "fb_list_f64"
-    fn read_data(o: u64, binary: bool, mut out: [u8]) -> i64 = "fb_data"
+    fn read_text(o: u64, mut out: [u8]) -> i64 = "fb_text"
     fn truth(o: u64) -> i32 = "fb_truth"
     fn identical(a: u64, b: u64) -> i32 = "fb_identical"
     fn length(o: u64) -> i64 = "fb_len"
@@ -64,9 +64,12 @@ pub extern service Python {
     fn instance(tag: u64, box_id: u64, refs: [u64]) -> u64 = "fb_instance"
     fn type_ref(tag: u64) -> u64 = "fb_type"
     fn variant_tag(o: u64, parent: u64) -> i64 = "fb_variant_tag"
-    fn buffer_ref(o: u64) -> u64 = "fb_buffer"
+    fn buffer_ref(o: u64, writable: bool) -> u64 = "fb_buffer"
+    fn buffer_release(o: u64) -> i32 = "fb_buffer_release"
     fn buffer_info(o: u64, field: u64, dim: u64) -> i64 = "fb_buffer_info"
+    fn buffer_stride(o: u64, dim: u64, mut out: i64) -> i32 = "fb_buffer_stride"
     fn buffer_format(o: u64) -> u64 = "fb_buffer_format"
+    fn buffer_copy(o: u64, mut out: [u8]) -> i32 = "fb_buffer_copy"
     fn buffer_read(o: u64, offset: u64, mut out: [u8]) -> i32 = "fb_buffer_read"
     fn buffer_write(o: u64, offset: u64, data: [u8]) -> i32 = "fb_buffer_write"
 }
@@ -166,26 +169,24 @@ pub fn Object.as_f64(o: Object) -> f64 needs { Python } fails { Error } {
     n
 }
 
-priv fn copy_data(o: Object, binary: bool) -> Vec<u8> needs { Python } fails { Error } {
+pub fn Object.as_str(o: Object) -> str needs { Python } fails { Error } {
     let out: Vec<u8> = []
-    let n = Python.read_data(o.id, binary, mut out)
+    let n = Python.read_text(o.id, mut out)
     if n < 0 { fail capture() }
     if n > 0 {
-        out = Vec.filled<u8>(n.to_u64(), 0)
-        let written = Python.read_data(o.id, binary, mut out)
+        out = Vec.zeroed_u8(n.to_u64())
+        let written = Python.read_text(o.id, mut out)
         if written < 0 { fail capture() }
-        if written != n { fail runtime_error("buffer changed size while being copied") }
+        if written != n { fail runtime_error("string changed size while being copied") }
     }
-    out
-}
-
-pub fn Object.as_str(o: Object) -> str needs { Python } fails { Error } {
-    let data = copy_data(o, false)?
-    std.text.from_utf8(data) catch { _ => fail value_error("invalid UTF-8 from Python") }
+    std.text.from_utf8(out) catch { _ => fail value_error("invalid UTF-8 from Python") }
 }
 
 pub fn Object.as_bytes(o: Object) -> Vec<u8> needs { Python } fails { Error } {
-    copy_data(o, true)?
+    let mark = checkpoint()
+    let out = o.buffer()?.to_bytes()?
+    mark.release()?
+    out
 }
 
 pub fn Object.is_true(o: Object) -> bool needs { Python } fails { Error } {

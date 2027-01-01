@@ -1,0 +1,23 @@
+namespace fibrin_probe
+
+pub fn release_and_resize(data: py.Buffer, cb: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    data.release()?
+    data.release()?
+    cb.call([])?
+}
+
+pub fn use_released(data: py.Buffer) -> Vec<i64> needs { py.Python } fails { py.Error } {
+    let alias = data.pin()?
+    data.release()?
+    alias.strides()?
+}
+
+pub fn first_byte(data: py.Object, value: u8) needs { py.Python } fails { py.Error } {
+    let b = data.buffer_mut()?
+    b.set(0, value)?
+    b.release()?
+}
+
+pub fn layout(data: py.Buffer) -> (bool, bool, Vec<u8>) needs { py.Python } fails { py.Error } {
+    (data.contiguous()?, data.fortran_contiguous()?, data.to_bytes()?)
+}

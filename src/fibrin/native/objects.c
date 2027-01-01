@@ -26,35 +26,17 @@ int32_t fb_as_bool(FbRef ref) {
     PyErr_SetString(PyExc_TypeError, "expected bool");
     return -1;
 }
-int64_t fb_data(FbRef ref, bool binary, uint8_t *out, size_t capacity) {
+int64_t fb_text(FbRef ref, uint8_t *out, size_t capacity) {
     PyObject *o = fb_lookup(ref);
     if (!o) return -1;
-    if (!binary) {
-        if (!PyUnicode_Check(o)) {
-            PyErr_SetString(PyExc_TypeError, "expected str");
-            return -1;
-        }
-        Py_ssize_t n;
-        const char *data = PyUnicode_AsUTF8AndSize(o, &n);
-        if (!data) return -1;
-        if (capacity && capacity == (size_t)n) memcpy(out, data, capacity);
-        return n;
+    if (!PyUnicode_Check(o)) {
+        PyErr_SetString(PyExc_TypeError, "expected str");
+        return -1;
     }
-    Py_buffer view;
-    if (PyObject_GetBuffer(o, &view, PyBUF_FULL_RO) < 0) return -1;
-    Py_ssize_t n = view.len;
-    if (capacity && capacity == (size_t)n) {
-        PyObject *owner = fb_buffer_owner(view.obj);
-        if (!owner) {
-            PyBuffer_Release(&view);
-            return -1;
-        }
-        FB_BEGIN_ACCESS(owner);
-        if (PyBuffer_ToContiguous(out, &view, n, 'C') < 0) n = -1;
-        FB_END_ACCESS();
-        Py_DECREF(owner);
-    }
-    PyBuffer_Release(&view);
+    Py_ssize_t n;
+    const char *data = PyUnicode_AsUTF8AndSize(o, &n);
+    if (!data) return -1;
+    if (capacity && capacity == (size_t)n) memcpy(out, data, capacity);
     return n;
 }
 

@@ -117,6 +117,7 @@ void fb_trap(void);
 FbRef fb_keep(PyObject *owned);
 PyObject *fb_lookup(FbRef ref);
 PyObject *fb_lookup_root(FbFrame *frame, FbRef ref);
+Py_buffer *fb_view(FbRef ref, bool writable);
 void fb_detach(void);
 void fb_attach(void);
 #endif
