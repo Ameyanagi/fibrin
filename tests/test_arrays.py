@@ -112,6 +112,21 @@ def test_unaligned_buffers_and_endian_writes(arrays, np):
             np.testing.assert_array_equal(a, np.arange(a.size).reshape(a.shape))
 
 
+def test_swapped_complex_writes_and_repeated_destinations(arrays, np):
+    swapped = np.dtype("c16").newbyteorder("S")
+    base = np.zeros((3, 5), dtype=swapped)
+    for view in (base, base.T[::-1], base[:, -1::-2], base.reshape(-1)[3:4].reshape(())):
+        items = [complex(i + 1, -i - 0.25) for i in range(view.size)]
+        arrays.replace_complex(view, items)
+        np.testing.assert_array_equal(view, np.asarray(items).reshape(view.shape))
+        np.testing.assert_array_equal(arrays.echo_complex(view), view)
+    repeated = np.lib.stride_tricks.as_strided(
+        base[0, :2], shape=(3, 2), strides=(0, base.itemsize), writeable=True
+    )
+    arrays.replace_complex(repeated, [complex(i, -i) for i in range(6)])
+    np.testing.assert_array_equal(base[0, :2], [4 - 4j, 5 - 5j])
+
+
 def test_wrong_type_count_rank_and_readonly(arrays, np):
     x = np.arange(6.0).reshape(2, 3)
     for wrong in [x.astype("f4"), x.astype("i8"), x.astype("O"), x.astype("S8"), x.view("u8")]:

@@ -170,7 +170,9 @@ _ARRAY_DTYPES = {
     "bool": "bool_",
 }
 
-_SLICE_ELEMENTS = _ARRAY_DTYPES.keys() - {"py.Complex", "bool"}
+# A Python boolean buffer can contain noncanonical truthy bytes. Normalize
+# these in the owned conversion before Blood ever observes a bool.
+_SLICE_ELEMENTS = _ARRAY_DTYPES.keys() - {"bool"}
 _KERNEL_SCALARS = _SLICE_ELEMENTS | {"bool"}
 
 # The services wired by Blood's lazy std.sys.Host provider. The compiler
@@ -512,7 +514,7 @@ class Interface:
                     view = ty_name[1:-1]
                     if view not in _SLICE_ELEMENTS or p.mode == "move":
                         raise FibrinError(
-                            "borrow requires slices of fixed-width integers or floats"
+                            "borrow requires slices of fixed-width integers, floats or py.Complex"
                         )
                     if p.default or param.default is not MISSING:
                         raise FibrinError("a borrowed slice cannot have a default")

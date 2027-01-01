@@ -140,15 +140,40 @@ int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t a
     return 0;
 }
 
-/* Use byte operations so even unaligned input is well-defined. For a
- * complex value, reverse each component separately. */
-static void reverse_bytes(uint8_t *data, size_t n, size_t width) {
+/* Copy in one pass, including unaligned data. For complex values each
+ * component has its own byte order. No temporary array is needed. */
+static void swap_copy(uint8_t *dest, const uint8_t *src, size_t n, size_t component) {
+#define SWAP_PARTS(bits)                                                                           \
+    for (size_t i = 0; i < n; i += sizeof(uint##bits##_t)) {                                       \
+        uint##bits##_t part;                                                                       \
+        memcpy(&part, src + i, sizeof(part));                                                      \
+        part = __builtin_bswap##bits(part);                                                        \
+        memcpy(dest + i, &part, sizeof(part));                                                     \
+    }
+    switch (component) {
+    case 2:
+        SWAP_PARTS(16) break;
+    case 4:
+        SWAP_PARTS(32) break;
+    case 8:
+        SWAP_PARTS(64) break;
+    }
+#undef SWAP_PARTS
+}
+
+static void swap_strided(const Py_buffer *view, uint8_t *dest, const uint8_t *src, size_t n,
+                         size_t component) {
+    Py_ssize_t coords[PyBUF_MAX_NDIM] = {0};
+    size_t width = (size_t)view->itemsize;
     for (size_t i = 0; i < n; i += width) {
-        uint8_t *p = data + i;
-        for (size_t k = 0; k < width / 2; k++) {
-            uint8_t tmp = p[k];
-            p[k] = p[width - k - 1];
-            p[width - k - 1] = tmp;
+        uint8_t *p = PyBuffer_GetPointer(view, coords);
+        if (dest)
+            swap_copy(dest + i, p, width, component);
+        else
+            swap_copy(p, src + i, width, component);
+        for (int axis = view->ndim - 1; axis >= 0; axis--) {
+            if (++coords[axis] < view->shape[axis]) break;
+            coords[axis] = 0;
         }
     }
 }
@@ -171,26 +196,19 @@ static int transfer(FbRef ref, bool one, const int64_t *indices, size_t rank, co
     size_t component = *dtype == 'c' ? width / 2 : width;
     PyObject *owner = fb_buffer_owner(v->obj);
     if (!owner) return -1;
-    uint8_t *tmp = NULL;
-    if (swap && write && component > 1) {
-        tmp = PyMem_Malloc(n);
-        if (!tmp) {
-            Py_DECREF(owner);
-            PyErr_NoMemory();
-            return -1;
-        }
-        memcpy(tmp, src, n);
-        reverse_bytes(tmp, n, component);
-        src = tmp;
-    }
+    swap = swap && component > 1;
     int status = 0;
     FB_BEGIN_ACCESS(owner);
     if (one || PyBuffer_IsContiguous(v, 'C')) {
         void *ptr = one && rank ? PyBuffer_GetPointer(v, coords) : v->buf;
-        if (write)
-            memcpy(ptr, src, n);
+        void *to = write ? ptr : dest;
+        const void *from = write ? src : ptr;
+        if (swap)
+            swap_copy(to, from, n, component);
         else
-            memcpy(dest, ptr, n);
+            memcpy(to, from, n);
+    } else if (swap) {
+        swap_strided(v, dest, src, n, component);
     } else if (write) {
         status = PyBuffer_FromContiguous(v, src, v->len, 'C');
     } else {
@@ -198,14 +216,10 @@ static int transfer(FbRef ref, bool one, const int64_t *indices, size_t rank, co
     }
     FB_END_ACCESS();
     Py_DECREF(owner);
-    PyMem_Free(tmp);
-    if (!write && status == 0) {
-        if (swap && component > 1) reverse_bytes(dest, n, component);
-        if (*dtype == 'b') {
-            uint8_t *bits = dest;
-            for (size_t i = 0; i < n; i++)
-                bits[i] = bits[i] != 0;
-        }
+    if (!write && status == 0 && *dtype == 'b') {
+        uint8_t *bits = dest;
+        for (size_t i = 0; i < n; i++)
+            bits[i] = bits[i] != 0;
     }
     return status;
 }

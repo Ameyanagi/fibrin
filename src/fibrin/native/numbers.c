@@ -131,6 +131,8 @@ int fb_number(size_t arg, const char *dtype, FbNumber *out) {
         break;
     case 'b':
         return read_bool(o, &out->b);
+    case 'c':
+        return read_complex(o, &out->c);
     case 'f':
         if (read_f64(o, &out->f) < 0) return -1;
         if (bits == 64 || !isfinite(out->f) || fabs(out->f) <= FLT_MAX) return 0;

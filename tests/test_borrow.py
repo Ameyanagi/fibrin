@@ -135,3 +135,29 @@ def test_concurrent_errors_release_all_loans(arrays):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(work, range(12))) == [3] * 12
+
+
+def test_borrowed_complex_vector_argument_and_result(arrays):
+    np = pytest.importorskip("numpy")
+    seen = []
+
+    class Factor:
+        def __complex__(self):
+            seen.append(True)
+            return 2 - 1j
+
+    a = np.array([1 + 2j, -3j], dtype="c16")
+    assert arrays.multiply_first(a, Factor()) == 4 + 3j
+    assert seen == [True]
+    np.testing.assert_array_equal(a, [4 + 3j, -3j])
+    with pytest.raises(TypeError, match="complex"):
+        arrays.multiply_first(a, "5j")
+    with pytest.raises(IndexError, match="empty vector"):
+        arrays.multiply_first(a[:0], 1)
+    with pytest.raises(TypeError, match="dtype"):
+        arrays.multiply_first(a.astype("c8"), 1)
+    with pytest.raises(BufferError, match="native byte order"):
+        arrays.multiply_first(a.astype(a.dtype.newbyteorder("S")), 1)
+    a.flags.writeable = False
+    with pytest.raises((BufferError, ValueError)):
+        arrays.multiply_first(a, 1)

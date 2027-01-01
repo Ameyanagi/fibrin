@@ -13,6 +13,7 @@ priv fn kernel_type(m: Module, f: Function) -> str {
 
 priv fn zero(ty: str) -> str {
     if ty == "()" { "()" } else if ty == "bool" { "false" }
+    else if ty == "py.Complex" { "py.Complex { real: 0.0, imag: 0.0 }" }
     else if ty.starts_with("f") { "0.0" } else { "0" }
 }
 
@@ -29,7 +30,16 @@ fn emit_borrowed_adapter(m: Module, f: Function, index: u64, mut out: str) {
         let ty = if p.view.is_empty() { m.types[p.ty].blood.clone() } else { "[${p.view}]" }
         append_arg(mut params, "${prefix}a$i: $ty")
         append_arg(mut pass, "${prefix}a$i")
-        if p.fallback.is_empty() {
+        if ty == "py.Complex" {
+            // Keep struct-by-value conventions out of the generated C ABI.
+            let value = "py.Complex { real: real$i, imag: imag$i }"
+            if !p.fallback.is_empty() {
+                append_arg(mut inputs, "have$i: bool")
+                value = "if have$i { $value } else { ${p.fallback} }"
+            }
+            append_arg(mut inputs, "real$i: f64, imag$i: f64")
+            defaults.push("    let a$i = $value\n")
+        } else if p.fallback.is_empty() {
             append_arg(mut inputs, "${prefix}a$i: $ty")
         } else {
             append_arg(mut inputs, "have$i: bool, value$i: $ty")
@@ -37,6 +47,8 @@ fn emit_borrowed_adapter(m: Module, f: Function, index: u64, mut out: str) {
         }
     }
     let call = checked_call(m, f)
+    let pair = ret == "py.Complex"
+    if pair { append_arg(mut inputs, "mut out_real: f64, mut out_imag: f64") }
     if fallible {
         out.push("\npriv fn fibrin_kernel_$index($params) -> $ret fails { py.Error } {\n")
         let t = m.types[f.result]
@@ -47,12 +59,15 @@ fn emit_borrowed_adapter(m: Module, f: Function, index: u64, mut out: str) {
         out.push("}\n")
         append_arg(mut inputs, "mut error: u64")
     }
-    out.push("\n@export(\"fb_export_$index\")\npub fn fibrin_export_$index($inputs) -> $ret {\n$defaults")
+    let abi_result = if pair { "()" } else { ret.clone() }
+    let bind = if pair { "let z = " } else { "" }
+    out.push("\n@export(\"fb_export_$index\")\npub fn fibrin_export_$index($inputs) -> $abi_result {\n$defaults")
     if fallible {
         out.push("    let result = try fibrin_kernel_$index($pass)\n")
-        out.push("    match move result {\n        .Ok(value) => value,\n")
+        out.push("    ${bind}match move result {\n        .Ok(value) => value,\n")
         out.push("        .Err(e) => { error = py.save_error(move e); ${zero(ret)} },\n    }\n")
-    } else { out.push("    $call\n") }
+    } else { out.push("    $bind$call\n") }
+    if pair { out.push("    out_real = z.real\n    out_imag = z.imag\n") }
     out.push("}\n")
 }
 
@@ -60,12 +75,13 @@ priv fn format_code(ty: str) -> str {
     match ty {
         "i8" => "i1", "i16" => "i2", "i32" => "i4", "i64" => "i8",
         "u8" => "u1", "u16" => "u2", "u32" => "u4", "u64" => "u8",
-        "f32" => "f4", "f64" => "f8", _ => "b1",
+        "f32" => "f4", "f64" => "f8", "py.Complex" => "c16", _ => "b1",
     }
 }
 
 priv fn c_scalar(ty: str) -> str {
     if ty == "bool" { return "bool" }
+    if ty == "py.Complex" { return "FbComplex" }
     if ty == "f64" { return "double" }
     if ty == "f32" { return "float" }
     let prefix = if ty.starts_with("u") { "u" } else { "" }
@@ -75,6 +91,7 @@ priv fn c_scalar(ty: str) -> str {
 priv fn box_scalar(ty: str) -> str {
     if ty == "()" { return "Py_NewRef(Py_None)" }
     if ty == "bool" { return "PyBool_FromLong(result)" }
+    if ty == "py.Complex" { return "PyComplex_FromDoubles(result.real, result.imag)" }
     if ty.starts_with("i") { return "PyLong_FromLongLong(result)" }
     if ty.starts_with("u") { return "PyLong_FromUnsignedLongLong(result)" }
     "PyFloat_FromDouble(result)"
@@ -106,8 +123,14 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
             }
             out.push("    FbNumber a$i = {0};\n")
             out.push("    if (${have}fb_number($i, \"$code\", &a$i) < 0) return 0;\n")
-            append_arg(mut args, "(${c_scalar(ty)})a$i.${code[0..1]}")
+            if ty == "py.Complex" { append_arg(mut args, "a$i.c.real, a$i.c.imag") }
+            else { append_arg(mut args, "(${c_scalar(ty)})a$i.${code[0..1]}") }
         }
+    }
+    let pair = ret == "py.Complex"
+    if pair {
+        out.push("    FbComplex result = {0};\n")
+        append_arg(mut args, "&result.real, &result.imag")
     }
     let fallible = kernel_fallible(m, f)
     if fallible {
@@ -115,7 +138,7 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
         append_arg(mut args, "&error")
     }
     if f.nogil { out.push("    fb_detach();\n") }
-    let assign = if ret == "()" { "" } else { "${c_scalar(ret)} result = " }
+    let assign = if ret == "()" || pair { "" } else { "${c_scalar(ret)} result = " }
     out.push("    ${assign}fb_export_$index($args);\n")
     if f.nogil { out.push("    fb_attach();\n") }
     out.push("    if (fibrin_last_trap_code()) return 0;\n")

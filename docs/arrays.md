@@ -77,7 +77,7 @@ assert data.tolist() == [2, 4, 6]
 assert dot(data, data) == 56
 ```
 
-Each slice needs an aligned, C-contiguous, one-dimensional buffer with matching native byte order. Fixed-width integers and `f32` or `f64` are supported. The remaining arguments and the result can be numeric scalars or booleans. A unit return, declared errors and `Result` work too. Functions must be synchronous and require no services. Conversion and Python exception handling take place outside the borrow.
+Each slice needs an aligned, C-contiguous, one-dimensional buffer with matching native byte order. Fixed-width integers, `f32`, `f64` and `py.Complex` (`complex128`) are supported. Use `py.Array<bool>` for booleans so Fibrin can normalize nonzero bytes to true. The remaining arguments and the result can be numeric scalars or booleans. A unit return, declared errors and `Result` work too. Functions must be synchronous and require no services. Conversion and Python exception handling take place outside the borrow.
 
 **Keep the storage stable for the whole call.** Readers may share a buffer. A `mut` slice requires exclusive access. Fibrin rejects overlapping arguments when either is writable. It cannot prevent access through another thread, a separate view or a native library. Synchronize those accesses, including on free-threaded Python. Writes are immediate and a failure does not roll them back. Use `py.Array<T>` when you need an independent copy.
 

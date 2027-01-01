@@ -31,6 +31,10 @@ pub fn replace(a: py.Buffer, values: Vec<f64>) needs { py.Python } fails { py.Er
     a.copy_from<f64>(values)?
 }
 
+pub fn replace_complex(a: py.Buffer, values: Vec<py.Complex>) needs { py.Python } fails { py.Error } {
+    a.copy_from<py.Complex>(values)?
+}
+
 pub fn updated(move a: py.Array<i32>, indices: Vec<i64>, value: i32) -> (i32, py.Array<i32>) fails { py.Error } {
     let old = a.get(indices)?
     a.set(indices, value)?
@@ -108,4 +112,13 @@ pub fn shift(data: [i16], by: i8, flag: bool = true) -> i32 {
 /// @py(borrow)
 pub fn above(data: [f32], threshold: f32) -> bool {
     data.len > 0 && data[0] > threshold
+}
+
+/// @py(borrow, nogil)
+pub fn multiply_first(mut data: [py.Complex], by: py.Complex) -> py.Complex fails { py.Error } {
+    if data.len == 0 { fail py.index_error("empty vector") }
+    let z = data[0]
+    let value = py.Complex { real: z.real * by.real - z.imag * by.imag, imag: z.real * by.imag + z.imag * by.real }
+    data[0] = value
+    value
 }

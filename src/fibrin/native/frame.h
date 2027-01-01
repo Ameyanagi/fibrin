@@ -48,6 +48,7 @@ typedef union {
     int64_t i;
     uint64_t u;
     double f;
+    FbComplex c;
     bool b;
 } FbNumber;
 typedef struct {
