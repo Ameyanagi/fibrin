@@ -1,0 +1,32 @@
+namespace fibrin_probe
+
+/// @py(nogil)
+pub fn large_sum(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    a.add(b)
+}
+
+pub fn uuid_pair(id: std.Uuid) -> (std.Uuid, str) { (id, id.text()) }
+pub fn path_roundtrip(p: std.path.OsPath) -> std.path.OsPath { p.clone() }
+pub fn path_raw(p: std.path.OsPath) -> Vec<u8> { p.view_of().to_vec() }
+pub fn complex_conjugate(z: py.Complex) -> py.Complex {
+    py.Complex { real: z.real, imag: -z.imag }
+}
+pub fn slice_info(s: py.Slice, size: i64) -> (py.Slice, (i64, i64, i64)) needs { py.Python } fails { py.Error } {
+    (s, s.indices(size)?)
+}
+
+pub fn date_roundtrip(value: std.time.Date) -> std.time.Date { value }
+pub fn time_roundtrip(value: std.time.TimeOfDay) -> std.time.TimeOfDay { value }
+pub fn civil(value: std.time.DateTime) -> std.time.DateTime { value }
+pub fn instant(value: std.time.Timestamp) -> (std.time.Timestamp, i64) { (value, value.ns) }
+pub fn duration_pair(value: std.time.Duration) -> (std.time.Duration, i64) { (value, value.ns) }
+pub fn from_duration_ns(ns: i64) -> std.time.Duration { std.time.Duration { ns } }
+pub fn from_timestamp_ns(ns: i64) -> std.time.Timestamp { std.time.Timestamp { ns } }
+
+/// @py(frozen, record)
+pub struct Appointment {
+    id: std.Uuid
+    start: std.time.Timestamp
+    length: std.time.Duration
+    path: std.path.OsPath
+}

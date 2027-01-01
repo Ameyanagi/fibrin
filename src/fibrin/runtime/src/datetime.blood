@@ -1,0 +1,134 @@
+namespace py
+
+// Python date and time objects have microsecond precision. Keep arithmetic
+// integral, including pre-epoch instants and negative durations.
+priv fn calendar_type(name: str) -> Object needs { Python } fails { Error } {
+    import_module("datetime")?.getattr(name)?
+}
+
+priv fn expect_calendar(o: Object, name: str) needs { Python } fails { Error } {
+    if !o.is_instance(calendar_type(name)?)? { fail type_error("expected datetime.$name") }
+}
+
+priv fn expect_naive(o: Object) needs { Python } fails { Error } {
+    if !o.getattr("tzinfo")?.is_none()? {
+        fail value_error("expected a naive time, use std.time.Timestamp for an instant")
+    }
+    if o.getattr("fold")?.as_i64()? != 0 {
+        fail value_error("Blood civil time cannot represent fold=1")
+    }
+}
+
+priv fn read_date(o: Object) -> std.time.Date needs { Python } fails { Error } {
+    let year = o.getattr("year")?.as_i32()?
+    let .Some(month) = std.time.Month.check(o.getattr("month")?.as_u8()?) else {
+        fail value_error("invalid month")
+    }
+    let .Some(day) = std.time.Day.check(o.getattr("day")?.as_u8()?) else {
+        fail value_error("invalid day")
+    }
+    std.time.date(year, month, day) catch { _ => fail value_error("invalid date") }
+}
+
+priv fn read_time(o: Object) -> std.time.TimeOfDay needs { Python } fails { Error } {
+    let .Some(hour) = std.time.Hour.check(o.getattr("hour")?.as_u8()?) else {
+        fail value_error("invalid hour")
+    }
+    let .Some(minute) = std.time.Minute.check(o.getattr("minute")?.as_u8()?) else {
+        fail value_error("invalid minute")
+    }
+    let .Some(second) = std.time.Second.check(o.getattr("second")?.as_u8()?) else {
+        fail value_error("invalid second")
+    }
+    let micro = o.getattr("microsecond")?.as_u32()?
+    if micro >= 1000000 { fail value_error("invalid microsecond") }
+    let nano = std.time.Nano(micro * 1000)
+    std.time.TimeOfDay { hour, minute, second, nano }
+}
+
+priv fn micros(ns: i64) -> i64 fails { Error } {
+    if ns % 1000 != 0 {
+        fail value_error("Python datetime cannot represent sub-microsecond precision")
+    }
+    ns / 1000
+}
+
+priv fn nanos(days: i64, seconds: i64, micro: i64) -> i64 fails { Error } {
+    if days < -106752 || days > 106751 { fail overflow_error("time outside Blood nanosecond range") }
+    if seconds < 0 || seconds >= 86400 || micro < 0 || micro >= 1000000 {
+        fail value_error("invalid time component")
+    }
+    let ticks = (days * 86400 + seconds) * 1000000 + micro
+    if ticks < -9223372036854775 || ticks > 9223372036854775 {
+        fail overflow_error("time outside Blood nanosecond range")
+    }
+    ticks * 1000
+}
+
+pub fn Object.as_date(o: Object) -> std.time.Date needs { Python } fails { Error } {
+    expect_calendar(o, "date")?
+    if o.is_instance(calendar_type("datetime")?)? {
+        fail type_error("expected a date without a time, use datetime.date()")
+    }
+    read_date(o)?
+}
+
+pub fn date(d: std.time.Date) -> Object needs { Python } fails { Error } {
+    calendar_type("date")?.call([int(d.year.to_i64())?, uint(d.month.to_u64())?, uint(d.day.to_u64())?])?
+}
+
+pub fn Object.as_time(o: Object) -> std.time.TimeOfDay needs { Python } fails { Error } {
+    expect_calendar(o, "time")?
+    expect_naive(o)?
+    read_time(o)?
+}
+
+pub fn time(t: std.time.TimeOfDay) -> Object needs { Python } fails { Error } {
+    calendar_type("time")?.call([
+        uint(t.hour.to_u64())?, uint(t.minute.to_u64())?, uint(t.second.to_u64())?,
+        int(micros(t.nano.to_i64())?)?,
+    ])?
+}
+
+pub fn Object.as_datetime(o: Object) -> std.time.DateTime needs { Python } fails { Error } {
+    expect_calendar(o, "datetime")?
+    expect_naive(o)?
+    std.time.DateTime { date: read_date(o)?, time: read_time(o)? }
+}
+
+pub fn datetime(t: std.time.DateTime) -> Object needs { Python } fails { Error } {
+    calendar_type("datetime")?.method("combine", [date(t.date)?, time(t.time)?])?
+}
+
+pub fn Object.as_duration(o: Object) -> std.time.Duration needs { Python } fails { Error } {
+    expect_calendar(o, "timedelta")?
+    let ns = nanos(o.getattr("days")?.as_i64()?, o.getattr("seconds")?.as_i64()?,
+        o.getattr("microseconds")?.as_i64()?)?
+    std.time.Duration { ns }
+}
+
+pub fn duration(d: std.time.Duration) -> Object needs { Python } fails { Error } {
+    calendar_type("timedelta")?.call([int(0)?, int(0)?, int(micros(d.ns)?)?])?
+}
+
+priv fn utc_zone() -> Object needs { Python } fails { Error } {
+    calendar_type("timezone")?.getattr("utc")?
+}
+
+/// An aware Python datetime represents an instant. Convert it to UTC first.
+pub fn Object.as_timestamp(o: Object) -> std.time.Timestamp needs { Python } fails { Error } {
+    expect_calendar(o, "datetime")?
+    if o.method("utcoffset", [])?.is_none()? {
+        fail value_error("expected an aware datetime, use std.time.DateTime for civil time")
+    }
+    let utc = o.method("astimezone", [utc_zone()?])?
+    let days = std.time.days_from_civil(read_date(utc)?)
+    let t = read_time(utc)?
+    let seconds = (t.hour.to_i64() * 60 + t.minute.to_i64()) * 60 + t.second.to_i64()
+    std.time.Timestamp { ns: nanos(days, seconds, micros(t.nano.to_i64())?)? }
+}
+
+pub fn timestamp(t: std.time.Timestamp) -> Object needs { Python } fails { Error } {
+    let civil = std.time.utc(t)
+    calendar_type("datetime")?.method("combine", [date(civil.date)?, time(civil.time)?, utc_zone()?])?
+}

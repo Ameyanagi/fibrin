@@ -1,6 +1,24 @@
 namespace fibrin_gen
 
+priv fn adapter(ty: str) -> str {
+    match ty {
+        "std.bigint.BigInt" => "bigint",
+        "std.Uuid" => "uuid",
+        "std.path.OsPath" => "path",
+        "std.time.Date" => "date",
+        "std.time.TimeOfDay" => "time",
+        "std.time.DateTime" => "datetime",
+        "std.time.Duration" => "duration",
+        "std.time.Timestamp" => "timestamp",
+        "py.Complex" => "complex",
+        "py.Slice" => "slice",
+        _ => "",
+    }
+}
+
 fn read_scalar(t: Type) -> str {
+    let name = adapter(t.kind)
+    if !name.is_empty() { return "o.as_$name()?" }
     if t.kind == "py.Object" { return "o" }
     if t.kind == "py.Error" { return "o.as_error()?" }
     if t.kind == "py.Buffer" { return "o.buffer()?" }
@@ -54,6 +72,8 @@ fn read_type(m: Module, t: Type) -> str {
 }
 
 fn write_scalar(t: Type) -> str {
+    let name = adapter(t.kind)
+    if !name.is_empty() { return "py.$name(v)?" }
     if t.kind == "py.Object" { return "v" }
     if t.kind == "py.Error" { return "v.as_object()?" }
     if t.kind == "()" { return "py.none()?" }

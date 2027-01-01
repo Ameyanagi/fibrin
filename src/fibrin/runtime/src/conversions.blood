@@ -1,0 +1,83 @@
+namespace py
+
+// Use a power-of-two radix in both directions. Python's decimal string
+// limits do not apply, including for integers with many thousands of bits.
+pub fn Object.as_bigint(o: Object) -> std.bigint.BigInt needs { Python } fails { Error } {
+    if o.is_instance(builtin("bool")?)? { fail type_error("expected an integer, got bool") }
+    let value = import_module("operator")?.method("index", [o])?
+    let digits = builtin("format")?.call([value, string("x")?])?.as_str()?
+    std.bigint.BigInt.parse_radix(digits, 16) catch { _ => fail value_error("invalid integer") }
+}
+
+pub fn bigint(value: std.bigint.BigInt) -> Object needs { Python } fails { Error } {
+    builtin("int")?.call([string(value.to_str_radix(16))?, int(16)?])?
+}
+
+pub fn Object.as_uuid(o: Object) -> std.Uuid needs { Python } fails { Error } {
+    if !o.is_instance(import_module("uuid")?.getattr("UUID")?)? {
+        fail type_error("expected uuid.UUID")
+    }
+    std.Uuid.parse(o.to_string()?) catch { _ => fail value_error("invalid UUID") }
+}
+
+pub fn uuid(value: std.Uuid) -> Object needs { Python } fails { Error } {
+    import_module("uuid")?.method("UUID", [string(value.text())?])?
+}
+
+pub fn Object.as_path(o: Object) -> std.path.OsPath needs { Python } fails { Error } {
+    let raw = import_module("os")?.method("fsencode", [o])?.as_bytes()?
+    std.path.OsPath.from_bytes(raw)
+}
+
+pub fn path(value: std.path.OsPath) -> Object needs { Python } fails { Error } {
+    let name = import_module("os")?.method("fsdecode", [bytes(value.view_of())?])?
+    import_module("pathlib")?.method("Path", [name])?
+}
+
+/// A Python complex value with double-precision components.
+@derive(Copy)
+pub struct Complex { real: f64, imag: f64 }
+
+pub fn Object.as_complex(o: Object) -> Complex needs { Python } fails { Error } {
+    if o.is_instance(builtin("str")?)? { fail type_error("expected a complex number") }
+    let z = builtin("complex")?.call([o])?
+    Complex { real: z.getattr("real")?.as_f64()?, imag: z.getattr("imag")?.as_f64()? }
+}
+
+pub fn complex(value: Complex) -> Object needs { Python } fails { Error } {
+    builtin("complex")?.call([float(value.real)?, float(value.imag)?])?
+}
+
+/// A Python slice can omit any endpoint or use a negative step.
+@derive(Copy)
+pub struct Slice {
+    start: Option<i64> = .None
+    stop: Option<i64> = .None
+    step: Option<i64> = .None
+}
+
+priv fn endpoint(o: Object) -> Option<i64> needs { Python } fails { Error } {
+    if o.is_none()? { .None } else { .Some(o.as_i64()?) }
+}
+
+priv fn bound(n: Option<i64>) -> Object needs { Python } fails { Error } {
+    match n { .None => none()?, .Some(i) => int(i)? }
+}
+
+pub fn Object.as_slice(o: Object) -> Slice needs { Python } fails { Error } {
+    if !o.is_instance(builtin("slice")?)? { fail type_error("expected a slice") }
+    Slice {
+        start: endpoint(o.getattr("start")?)?,
+        stop: endpoint(o.getattr("stop")?)?,
+        step: endpoint(o.getattr("step")?)?,
+    }
+}
+
+pub fn slice(s: Slice) -> Object needs { Python } fails { Error } {
+    builtin("slice")?.call([bound(s.start)?, bound(s.stop)?, bound(s.step)?])?
+}
+
+pub fn Slice.indices(s: Slice, length: i64) -> (i64, i64, i64) needs { Python } fails { Error } {
+    let result = slice(s)?.method("indices", [int(length)?])?
+    (result.at(0)?.as_i64()?, result.at(1)?.as_i64()?, result.at(2)?.as_i64()?)
+}
