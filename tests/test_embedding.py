@@ -46,18 +46,22 @@ def test_executable_runs_the_selected_interpreter(tmp_path):
         """\
 pub fn start() -> i64 needs { py.Python } fails { py.Error } {
     let helpers = py.import_module("fibrin_embed_helpers")?
-    helpers.method("start", [])?.as_i64()?
+    let _ = helpers.method("start", [])?
+    py.eval("exit_status")?.as_i64()?
 }
 """
     )
     (script.parent / "fibrin_embed_helpers.py").write_text(
         """\
-import __main__, _json, sys
+import gc, _json, sys
 
 def start():
-    assert __main__.__file__ == sys.argv[0]
+    main = sys.modules.pop("__main__")
+    assert main.__file__ == sys.argv[0]
     print(sys.executable, sys.argv[0], sys.argv[1], sep="\\n")
-    return 23
+    main.exit_status = 23
+    del main
+    gc.collect()
 """
     )
     target = Target.detect()
