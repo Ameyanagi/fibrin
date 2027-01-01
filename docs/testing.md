@@ -1,9 +1,28 @@
 # Testing Fibrin
 
+## Verify your extension
+
+`fibrin verify` checks the generated bindings and stub syntax, runs the project's Blood tests, and builds a wheel from the same staged sources. It runs Python tests against the unpacked wheel, or imports the module if it finds no Python test suite. With no Blood tests, the default command reports that and proceeds to the wheel. Selecting specific tests, an engine or `--blood-only` requires matching Blood tests.
+
+```sh
+fibrin verify examples/hello --engine both -- -q
+fibrin verify examples/arrays --engine both
+fibrin verify examples/arrays --blood-only --engine vm --seeds 10:20
+fibrin verify examples/arrays --blood-only -k "squared length" --seed 12
+```
+
+Use `--engine native` to test compiled code, `--engine vm` for the interpreter or `--engine both` for compatible suites. The default lets Blood select the engine. `--release` optimizes native tests and the wheel. Arguments after `--` go to pytest or unittest. Use `fibrin test` for the Python stage alone.
+
+New projects include a seeded Blood test. For shrinking and generated data, add `verify` to `test_deps` in the selected `package.blood` and keep `package.lock` with it. See the [example manifest](../examples/arrays/package.blood) and [properties](../examples/arrays/src/vectors_tests.blood). The first run needs the package available locally or online. After that, `--offline` prevents Blood from fetching dependencies.
+
+`--seed` and `--seeds` select the runner's seeded tests. Pass that seed to `verify.property` explicitly. Its `trials` parameter controls the number of cases inside each seed. For a Blood runner failure with a `bt1_` replay token, run `fibrin verify --blood-only --replay TOKEN`. A witness reported by the `verify` library goes in its own `replay` option. Both engines can run the pure tests in the example. Use Python tests for callbacks and other interactions with a live interpreter.
+
+## Test Fibrin itself
+
 The integration suite builds a real extension from [the core fixture](../tests/fixtures/core/src), installs its wheel into a temporary directory, and imports it with the active interpreter. Run the suite in a virtual environment with Blood, Clang and CPython development headers available.
 
 ```sh
-python -m pip install -e '.[test]'
+python -m pip install -e '.[test,numpy]'
 PYTHONMALLOC=debug python -X dev -m pytest -q
 ```
 

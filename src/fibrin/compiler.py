@@ -73,7 +73,8 @@ class Build:
     release: bool = True
     strip: bool = False
     offline: bool = False
-    _compiled: Module | None = field(default=None, init=False)
+    _generated: Module | None = field(default=None, init=False)
+    _compiled: bool = field(default=False, init=False)
 
     @property
     def package(self) -> Path:
@@ -83,7 +84,9 @@ class Build:
     def source(self) -> Path:
         return self.package / "src"
 
-    def blood(self, *args: str, quiet: bool = False) -> str:
+    def blood(
+        self, *args: str, quiet: bool = False, allowed_exit_codes: tuple[int, ...] = ()
+    ) -> str:
         project = self.project
         env = blood_env(project.toolchain, self.offline or not project.manifest)
         return run(
@@ -92,7 +95,18 @@ class Build:
             env=env,
             verbose=self.verbose,
             quiet=quiet,
+            allowed_exit_codes=allowed_exit_codes,
         )
+
+    def has_tests(self) -> bool:
+        """Distinguish an untested package from a compiler or test discovery error."""
+        raw = self.blood("--json", "test", "--list", quiet=True, allowed_exit_codes=(2,))
+        report = json.loads(raw)
+        if report.get("ok"):
+            return bool(report["listed"])
+        if report.get("refusals") == [{"name": "", "why": "no matching tests"}]:
+            return False
+        raise FibrinError(report.get("message") or f"Blood test discovery failed\n{raw}")
 
     def stage(self) -> None:
         # Keep original sources and compiler stores out of the installed package.
@@ -114,7 +128,11 @@ class Build:
                 .replace(TOOLCHAIN, p.toolchain)
             )
         (self.package / "package.blood").write_text(manifest, encoding="utf-8")
-        shutil.copytree(RUNTIME / "src", self.source / "fibrin_runtime")
+        shutil.copytree(
+            RUNTIME / "src",
+            self.source / "fibrin_runtime",
+            ignore=shutil.ignore_patterns("*_tests.blood", "*_spec.blood", "tests.blood"),
+        )
         for original in p.sources:
             relative = original.relative_to(p.source) if p.source.is_dir() else Path(original.name)
             target = self.source / "user" / relative
@@ -176,6 +194,8 @@ class Build:
         return Interface(spec, p.explicit).load(items)
 
     def generate(self) -> Module:
+        if self._generated is not None:
+            return self._generated
         self.stage()
         spec = self.interface()
         schema = self.work / "interface.json"
@@ -192,6 +212,7 @@ class Build:
         except SyntaxError as exc:
             raise FibrinError(f"invalid generated Python signature: {exc}") from exc
         shutil.copyfile(self.work / "bindings.blood", self.source / "fibrin_bindings.blood")
+        self._generated = spec
         return spec
 
     def archive(self) -> None:
@@ -214,13 +235,13 @@ class Build:
         flags = target.extension_flags(p.abi3, p.leaf, self.work, self.strip)
         if p.gil_used:
             flags.append("-DFIBRIN_GIL_USED=1")
-        if self._compiled is None:
-            spec = self.generate()
+        spec = self.generate()
+        if not self._compiled:
             self.archive()
-            self._compiled = spec
+            self._compiled = True
         native = self.work / (p.leaf + target.suffix(p.abi3))
         link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
-        return Artifact(native, self.work / "interface.pyi", self._compiled, target.tag(p.abi3))
+        return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
 
 
 @contextmanager

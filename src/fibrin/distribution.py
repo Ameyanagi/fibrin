@@ -191,7 +191,7 @@ def _repack(project: Project, source: Path, dest: Path) -> None:
     _zip(dest, project, contents, metadata)
 
 
-def _wheel(
+def wheel_from_build(
     build: Build,
     target: Target,
     dest: Path,
@@ -244,7 +244,9 @@ def wheel(
     **build_options: bool,
 ) -> Path:
     with build_dir(project, **build_options) as build:
-        return _wheel(build, target, dest, editable=editable, metadata_directory=metadata_directory)
+        return wheel_from_build(
+            build, target, dest, editable=editable, metadata_directory=metadata_directory
+        )
 
 
 def wheels(
@@ -260,10 +262,10 @@ def wheels(
             distinct[tag] = target
     with build_dir(project, **build_options) as build:
         if len(distinct) == 1:
-            return [_wheel(build, next(iter(distinct.values())), dest)]
+            return [wheel_from_build(build, next(iter(distinct.values())), dest)]
         # Finish all compilations and audits before replacing any previous
         # artifacts that a user might already have in their output directory.
-        staged = [_wheel(build, t, build.work / "output") for t in distinct.values()]
+        staged = [wheel_from_build(build, t, build.work / "output") for t in distinct.values()]
         for path in staged:
             with atomic_output(dest / path.name) as temp:
                 shutil.copyfile(path, temp)

@@ -174,6 +174,7 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin check` | Verify the generated Blood and stub syntax |
 | `fibrin stubgen` | Write Python type hints to disk |
 | `fibrin test` | Run pytest or unittest against a freshly built wheel |
+| `fibrin verify` | Check the bindings, run Blood tests and properties, then test the wheel |
 | `fibrin develop` | Install into a virtual environment. Rerun after Blood changes |
 | `fibrin build -r --sdist` | Build an optimized wheel and source archive |
 | `fibrin sdist` | Create only the source distribution |
@@ -194,7 +195,7 @@ For multi-interpreter builds, mixed projects, portable Linux wheels and Python b
 
 ## Development
 
-The [testing guide](docs/testing.md) describes how to exercise a release wheel under concurrency and run the native bridge with sanitizers.
+The [testing guide](docs/testing.md) covers `fibrin verify`, deterministic property tests, concurrency stress and sanitizers. The [vector math example](examples/arrays) includes a locked, test-only dependency on Blood's `verify` package.
 
 ```sh
 python -m pip install -e '.[test]'

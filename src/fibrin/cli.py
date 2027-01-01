@@ -13,8 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
-from .compiler import build_dir
-from .distribution import atomic_output, sdist, wheel, wheels
+from .compiler import Build, build_dir
+from .distribution import atomic_output, sdist, wheel, wheel_from_build, wheels
 from .embedding import embed, script_project
 from .errors import FibrinError
 from .project import TOOLCHAIN, Project, cache_dir
@@ -59,6 +59,7 @@ def parser() -> argparse.ArgumentParser:
         ("stubgen", "write a Python type stub"),
         ("sdist", "build a source distribution"),
         ("test", "run Python tests against a freshly built wheel"),
+        ("verify", "check bindings, run Blood tests and test the built wheel"),
         ("publish", "build a release wheel and source archive, then upload them"),
     ):
         p = commands.add_parser(cmd, help=help_)
@@ -105,8 +106,25 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("--sdist", action="store_true", help="also build the source archive")
         if cmd == "develop":
             p.add_argument("--no-deps", action="store_true", help="do not install dependencies")
-        if cmd == "test":
+        if cmd in ("test", "verify"):
             p.add_argument("--runner", choices=("auto", "pytest", "unittest"), default="auto")
+        if cmd == "verify":
+            p.add_argument("--blood-only", action="store_true", help="skip wheel and Python tests")
+            p.add_argument("--engine", choices=("auto", "native", "vm", "both"), default="auto")
+            p.add_argument(
+                "-k",
+                dest="filters",
+                metavar="TEXT",
+                action="append",
+                default=[],
+                help="select Blood tests (repeatable)",
+            )
+            select = p.add_mutually_exclusive_group()
+            select.add_argument("--seed", metavar="N", type=int, help="run one Blood seed")
+            select.add_argument("--seeds", metavar="[START:]COUNT", help="sweep Blood seeds")
+            select.add_argument("--trials", metavar="N", type=int, help="set Blood test trials")
+            select.add_argument("--replay", metavar="TOKEN", help="replay a Blood test failure")
+            select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
             p.add_argument(
                 "--dry-run", action="store_true", help="build and validate without uploading"
@@ -156,17 +174,66 @@ def _install(target: Target, project: Project, archive: Path, no_deps: bool) -> 
     return subprocess.call([*cmd, str(archive)])
 
 
-def _test(project: Project, target: Target, archive: Path, runner: str, extra: list[str]) -> int:
+def _test(
+    project: Project,
+    target: Target,
+    archive: Path,
+    runner: str,
+    extra: list[str],
+    *,
+    smoke: bool = False,
+) -> int:
     tree = archive.parent / "installed"
     with zipfile.ZipFile(archive) as z:
         z.extractall(tree)
     env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(tree), env.get("PYTHONPATH"))))
+    # -P keeps a stale extension in the working directory from taking
+    # precedence over the newly built wheel.
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (str(tree), str(project.root), env.get("PYTHONPATH")))
+    )
+    python = [target.executable, "-P"]
+    if smoke:
+        probe = "import importlib, sys; importlib.import_module(sys.argv[1])"
+        print(f"Checking import of {project.module} from the wheel", flush=True)
+        return subprocess.call([*python, "-c", probe, project.module], cwd=project.root, env=env)
     if runner == "auto":
         probe = "import importlib.util; print('pytest' if importlib.util.find_spec('pytest') else 'unittest')"
-        runner = run([target.executable, "-c", probe], cwd=project.root, env=env).strip()
+        runner = run([*python, "-c", probe], cwd=project.root, env=env).strip()
     args = ["pytest"] if runner == "pytest" else ["unittest", "discover", "-s", "tests"]
-    return subprocess.call([target.executable, "-m", *args, *extra], cwd=project.root, env=env)
+    return subprocess.call([*python, "-m", *args, *extra], cwd=project.root, env=env)
+
+
+def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
+    if opts.blood_only and (extra or opts.runner != "auto"):
+        raise FibrinError("--blood-only cannot be combined with Python test options")
+    if opts.replay and opts.filters:
+        raise FibrinError("--replay identifies one Blood test. Remove -k to replay it")
+    spec = build.generate()
+    build.blood("check")
+    print(f"Checked {spec.name} ({len(spec.functions)} bindings)", flush=True)
+    selection = [arg for text in opts.filters for arg in ("-k", text)]
+    for option in ("seed", "seeds", "trials", "replay", "fuzz"):
+        value = getattr(opts, option)
+        if value is not None:
+            selection.extend([f"--{option}", str(value)])
+    if opts.blood_only or selection or opts.engine != "auto" or build.has_tests():
+        engines = ("native", "vm") if opts.engine == "both" else (opts.engine,)
+        for engine in engines:
+            args = [] if engine == "auto" else ["--engine", engine]
+            if build.release and engine != "vm" and not (opts.fuzz or opts.replay):
+                args.append("--release")
+            result = build.blood("test", *args, *selection, quiet=True)
+            print(f"Blood ({engine}) {result.strip()}", flush=True)
+    else:
+        print("No Blood tests found", flush=True)
+    if opts.blood_only:
+        return 0
+    root = build.project.root
+    tests = (root / "tests").is_dir() or any(root.glob("test_*.py")) or any(root.glob("*_test.py"))
+    smoke = not tests and not extra and opts.runner == "auto"
+    path = wheel_from_build(build, target, build.work / "dist")
+    return _test(build.project, target, path, opts.runner, extra, smoke=smoke)
 
 
 def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
@@ -193,7 +260,7 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     cmd = opts.cmd
     if cmd in ("new", "init"):
         dest = create(opts.path, name=opts.name, mixed=opts.mixed, init=cmd == "init")
-        print(f"Created {dest}\nRun 'fibrin test' inside this directory.")
+        print(f"Created {dest}\nRun 'fibrin verify' inside this directory.")
         return 0
     if cmd == "sdist":
         project = Project.load(opts.path)
@@ -234,6 +301,9 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.abi3 is not None:
         project = replace(project, abi3=opts.abi3)
     dest = getattr(opts, "out", None) or project.root / "dist"
+    if cmd == "verify":
+        with build_dir(project, **build_opts) as build:
+            return _verify(build, target, opts, extra)
     if cmd in ("check", "stubgen"):
         with build_dir(project, **build_opts) as build:
             spec = build.generate()
@@ -273,7 +343,7 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
 def main(args: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if args is None else args)
     extra = []
-    if args and args[0] in ("test", "run") and "--" in args:
+    if args and args[0] in ("test", "verify", "run") and "--" in args:
         i = args.index("--")
         args, extra = args[:i], args[i + 1 :]
     opts = parser().parse_args(args)

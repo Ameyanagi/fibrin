@@ -44,12 +44,17 @@ requires-python = ">=3.11"
 
 /// Return the sum of two integers.
 pub fn add(a: i64, b: i64) -> i64 {{ a + b }}
+
+test "adding opposites" (seed: u64) {{
+    let n = (seed % 1000000).to_i64()
+    assert add(n, -n) == 0
+}}
 """
     readme = f"""# {name}
 
 This Python module is written in Blood and built with [Fibrin](https://github.com/Ameyanagi/fibrin).
 
-Run \x60fibrin test\x60 to compile the extension and run the tests. Use \x60fibrin develop\x60
+Run \x60fibrin verify\x60 to check the bindings and run the Blood and Python tests. Use \x60fibrin develop\x60
 inside a virtual environment after editing the Blood code. To build a release
 wheel and a source archive, run \x60fibrin build --release --sdist\x60.
 

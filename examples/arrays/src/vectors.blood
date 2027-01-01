@@ -1,0 +1,24 @@
+namespace vector_math
+
+/// Scale a contiguous, writable vector of doubles without copying it.
+/// @py(borrow, nogil)
+pub fn scale_in_place(mut a: [f64], by: f64 = 2.0) {
+    for i in 0..a.len { a[i] *= by }
+}
+
+/// Dot product of two contiguous vectors of the same length.
+/// @py(borrow, nogil)
+pub fn dot(a: [f64], b: [f64]) -> f64 fails { py.Error } {
+    if a.len != b.len { fail py.value_error("different vector lengths") }
+    let result = 0.0f64
+    for i in 0..a.len { result += a[i] * b[i] }
+    result
+}
+
+/// Sum the elements of a numeric buffer with any shape or strides.
+/// @py(nogil)
+pub fn total(a: py.Array<f64>) -> f64 {
+    let result = 0.0f64
+    for x in a.values { result += x }
+    result
+}

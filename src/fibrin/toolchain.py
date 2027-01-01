@@ -42,6 +42,7 @@ def run(
     env: dict[str, str] | None = None,
     verbose: bool = False,
     quiet: bool = False,
+    allowed_exit_codes: tuple[int, ...] = (),
 ) -> str:
     if verbose:
         print("+", shlex.join(command), file=sys.stderr, flush=True)
@@ -58,7 +59,7 @@ def run(
         )
     except OSError as exc:
         raise FibrinError(f"could not run {command[0]}: {exc}") from exc
-    if p.returncode:
+    if p.returncode and p.returncode not in allowed_exit_codes:
         details = p.stderr.strip()
         try:
             report = json.loads(p.stdout)

@@ -71,7 +71,8 @@ jobs:
       - name: Test native bindings
         run: |
           PYTHONMALLOC=debug python -X dev -m pytest -q
-          fibrin test examples/hello
+          fibrin verify examples/hello --engine both
+          fibrin verify examples/arrays --engine both
           fibrin run examples/embed.blood -- Ada
       - name: Build from an sdist and exercise the installed extension
         run: |

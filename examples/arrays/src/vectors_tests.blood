@@ -1,0 +1,32 @@
+namespace vector_math
+
+// Check the native kernel against a reference loop over exact integer
+// values, so floating-point rounding cannot hide an indexing error.
+test "squared length scales by four" (seed: u64) {
+    verify.property(seed: seed, trials: 50) { mut t =>
+        let values = t.vec<f64>(32, { mut tape => tape.pick(257).to_f64() - 128.0 })
+        let expected = 0.0f64
+        for v in values { expected += v * v }
+        scale_in_place(mut values, 2.0)
+        match try dot(values, values) {
+            .Ok(actual) => actual == expected * 4.0,
+            .Err(_) => false,
+        }
+    }
+}
+
+test "multi-axis indexing agrees with flat C order" (seed: u64) {
+    verify.property(seed: seed, trials: 50) { mut t =>
+        let rows = t.uint_span(1, 8)
+        let cols = t.uint_span(1, 8)
+        let i = t.pick(rows)
+        let j = t.pick(cols)
+        let values: Vec<u64> = []
+        for k in 0..rows * cols { values.push(k) }
+        let a = py.Array { shape: [rows, cols], values }
+        match try a.get([i.to_i64(), j.to_i64() - cols.to_i64()]) {
+            .Ok(value) => value == i * cols + j,
+            .Err(_) => false,
+        }
+    }
+}
