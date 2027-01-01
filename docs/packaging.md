@@ -99,6 +99,7 @@ include = ["tests", "docs/*.md"]
 | `native-inputs` | Extra project-relative file patterns to stage for native compilation and include in the source distribution. Requires `manifest-path`. |
 | `doc` | Override the extension module docstring. |
 | `explicit = true` | Export only declarations marked with `/// @py` or `/// @py(...)`. |
+| `rich-errors = true` | Expose [scalar error fields and enum variants](errors.md#enable-rich-errors) and translate recognized standard failures. Defaults to `false`. |
 | `gil-used = true` | Request the GIL if a native dependency relies on it. |
 | `abi3` | Select a stable ABI minimum or an interpreter-specific build. |
 | `compatibility` | Choose a native or audited portable platform tag. |

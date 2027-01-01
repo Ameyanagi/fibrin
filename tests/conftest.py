@@ -38,6 +38,14 @@ def arrays(tmp_path_factory, request):
     yield from installed(archive, "fibrin_arrays")
 
 
+@pytest.fixture(scope="session", params=_ABIS)
+def rich(tmp_path_factory, request):
+    project = Project.load(ROOT / "tests/fixtures/errors")
+    project = replace(project, abi3=request.param)
+    archive = wheel(project, Target.detect(), tmp_path_factory.mktemp("errors"), release=False)
+    yield from installed(archive, "fibrin_errors")
+
+
 def installed(path: Path, name: str):
     tree = path.parent / "python"
     with zipfile.ZipFile(path) as archive:

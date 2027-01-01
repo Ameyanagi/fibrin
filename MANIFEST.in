@@ -5,3 +5,4 @@ include examples/*.blood examples/*/pyproject.toml examples/*/README.md
 include examples/*/package.blood examples/*/package.lock
 include examples/*/src/*.blood examples/*/tests/*.py
 include tests/*.py tests/fixtures/*/pyproject.toml tests/fixtures/*/src/*.blood
+include tests/fixtures/*/package.blood tests/fixtures/*/package.lock

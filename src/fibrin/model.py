@@ -107,10 +107,30 @@ class Class:
 
 
 @dataclass
+class ErrorDetail:
+    source: str
+    name: str
+    ty: str
+    optional: bool
+
+
+@dataclass
 class ErrorVariant:
     name: str
     args: list[str]
     fields: list[str] = field(default_factory=list)
+    alias: str = ""
+    doc: str = ""
+    details: list[ErrorDetail] = field(default_factory=list)
+
+
+@dataclass
+class FailureShape:
+    """Concrete patterns needed to distinguish types in a mixed failure row."""
+
+    symbol: str
+    fields: list[str] = field(default_factory=list)
+    variants: list[HiddenVariant] = field(default_factory=list)
 
 
 @dataclass
@@ -121,6 +141,7 @@ class ExceptionDef:
     symbol: str = ""
     message: bool = False
     variants: list[ErrorVariant] = field(default_factory=list)
+    details: list[ErrorDetail] = field(default_factory=list)
 
 
 @dataclass
@@ -133,6 +154,8 @@ class Module:
     classes: list[Class] = field(default_factory=list)
     functions: list[Function] = field(default_factory=list)
     exceptions: list[ExceptionDef] = field(default_factory=list)
+    rich_errors: bool = False
+    failure_shapes: list[FailureShape] = field(default_factory=list)
 
 
 _SCALAR = {
@@ -174,6 +197,17 @@ _ARRAY_DTYPES = {
 # these in the owned conversion before Blood ever observes a bool.
 _SLICE_ELEMENTS = _ARRAY_DTYPES.keys() - {"bool"}
 _KERNEL_SCALARS = _SLICE_ELEMENTS | {"bool"}
+
+_ERROR_SCALARS = (_KERNEL_SCALARS - {"py.Complex"}) | {"str"}
+_STANDARD_FAILURES = {
+    "std.Malformed": ["at"],
+    "std.NotFound": [],
+    "std.Overflow": [],
+    "std.DivByZero": [],
+    "std.json.Bad": ["at", "field", "expected", "found"],
+    "std.os.Errno": ["code"],
+    "std.sys.IoError": ["kind", "path"],
+}
 
 # The services wired by Blood's lazy std.sys.Host provider. The compiler
 # checks the selected package's grants when it instantiates each provider.
@@ -223,6 +257,60 @@ def _is_builtin_error(name: str) -> bool:
     return isinstance(cls, type) and issubclass(cls, BaseException)
 
 
+def _check_message_constructor(name: str) -> None:
+    if name in {
+        "BaseExceptionGroup",
+        "ExceptionGroup",
+        "UnicodeDecodeError",
+        "UnicodeEncodeError",
+        "UnicodeTranslateError",
+    }:
+        raise FibrinError(f"{name} cannot be constructed from a single error message")
+
+
+def _private_fields(item: dict) -> set[str]:
+    # Blood lists private fields in member_docs without marking them there.
+    return set(re.findall(r"^\s+priv (?:r#)?(\w+):", item.get("text", ""), re.MULTILINE))
+
+
+def _error_member(name: str, base: str, used: set[str]) -> str:
+    identifier(name, "exception member")
+    if name.startswith("__") or hasattr(getattr(builtins, base), name):
+        raise FibrinError(f"{name!r} is reserved by {base}. Choose a different @py(name=...)")
+    if name in used:
+        raise FibrinError(f"duplicate exception member {name!r}")
+    used.add(name)
+    return name
+
+
+def _error_details(
+    exc: ExceptionDef, members: list[dict], private: set[str], variant: bool = False
+) -> list[ErrorDetail]:
+    details = []
+    used: set[str] = set()
+    for i, part in enumerate(members):
+        raw = part["name"]
+        if raw in private:
+            continue
+        _, opts = directives(part.get("doc", ""))
+        validate_options(opts, "readonly")
+        if opts.get("skip"):
+            continue
+        ty = _key(part["ty"])
+        if raw == "message" and ty == "str":
+            if not variant:
+                exc.message = True
+            continue
+        optional = ty.startswith("Option<") and ty.endswith(">")
+        if optional:
+            ty = ty[7:-1]
+        if ty not in _ERROR_SCALARS:
+            continue
+        name = _error_member(opts.get("name", python_name(raw)), exc.base, used)
+        details.append(ErrorDetail(str(i) if variant else raw, name, ty, optional))
+    return details
+
+
 def _payload(member: dict) -> tuple[list[str], list[str]]:
     """Recover named or positional payloads from the compiler's enum interface."""
     payload = member.get("ty", "")
@@ -231,6 +319,32 @@ def _payload(member: dict) -> tuple[list[str], list[str]]:
         return [], args
     fields = [part.partition(":")[0].strip() for part in args]
     return fields, [part.partition(":")[2].strip() for part in args]
+
+
+def _variant_shape(member: dict) -> tuple[HiddenVariant, list[str]]:
+    names, args = _payload(member)
+    keys = names or [str(i) for i in range(len(args))]
+    return HiddenVariant(member["name"], keys, bool(names)), args
+
+
+def _error_variants(exc: ExceptionDef, members: list[dict], rich: bool) -> list[ErrorVariant]:
+    variants = []
+    used: set[str] = set()
+    for member in members:
+        fields, args = _payload(member)
+        v = ErrorVariant(member["name"], args, fields)
+        variants.append(v)
+        if not rich:
+            continue
+        v.doc, config = directives(member.get("doc", ""))
+        validate_options(config)
+        if config.get("skip"):
+            raise FibrinError("all variants of a mapped error must be visible")
+        v.alias = _error_member(config.get("name", python_name(v.name)), exc.base, used)
+        names = fields or (["value"] if len(args) == 1 else [f"item{i}" for i in range(len(args))])
+        payload = [{"name": key, "ty": ty} for key, ty in zip(names, args, strict=True)]
+        v.details = _error_details(exc, payload, set(), variant=True)
+    return variants
 
 
 def resolve_services(
@@ -273,6 +387,7 @@ class Interface:
         self.class_ids: dict[str, int] = {}
         self.type_ids: dict[str, int] = {}
         self.private_types: dict[str, list[HiddenVariant]] = {}
+        self.declarations: dict[str, dict] = {}
         self.names: set[tuple[int, str]] = {(-1, "__version__")}
         self.properties: dict[tuple[int, str], set[str]] = {}
         self.init = False
@@ -286,6 +401,17 @@ class Interface:
 
     def local(self, ty: str) -> str:
         return _key(ty).removeprefix(self.mod.namespace + ".")
+
+    def failure(self, ty: str) -> str:
+        name = self.local(ty)
+        if (
+            self.mod.rich_errors
+            and name not in self.declarations
+            and "." not in name
+            and f"std.{name}" in _STANDARD_FAILURES
+        ):
+            return f"std.{name}"
+        return name
 
     def resolve(self, ty: str, *, read: bool = False, write: bool = False) -> int:
         key = self.local(ty)
@@ -350,7 +476,7 @@ class Interface:
             if kind == "Result":
                 child = self.resolve(raw[0])
                 return Type(
-                    ty, kind, self.mod.types[child].hint, [child], failure=self.local(raw[1])
+                    ty, kind, self.mod.types[child].hint, [child], failure=self.failure(raw[1])
                 )
             children = [self.resolve(t) for t in raw]
             parts = [self.mod.types[i] for i in children]
@@ -370,6 +496,8 @@ class Interface:
         identifier(name, "exception name")
         if not _is_builtin_error(base):
             raise FibrinError(f"unknown exception base {base!r}")
+        if self.mod.rich_errors:
+            _check_message_constructor(base)
         if _is_builtin_error(name):
             raise FibrinError(f"custom exception shadows Python's {name}")
         self.reserve(name)
@@ -393,9 +521,9 @@ class Interface:
             exc = self.add_exception(name, opts["exception"], doc)
             exc.symbol = symbol
             if item["kind"] == "enum":
-                for member in members:
-                    fields, args = _payload(member)
-                    exc.variants.append(ErrorVariant(member["name"], args, fields))
+                exc.variants = _error_variants(exc, members, self.mod.rich_errors)
+            elif self.mod.rich_errors:
+                exc.details = _error_details(exc, members, _private_fields(item))
             else:
                 exc.message = any(p["name"] == "message" and p["ty"] == "str" for p in members)
             return
@@ -594,7 +722,7 @@ class Interface:
             return
         constructor = []
         complete = True
-        private = set(re.findall(r"^\s+priv (?:r#)?(\w+):", item.get("text", ""), re.MULTILINE))
+        private = _private_fields(item)
         unit = self.resolve("()", write=True)
         for part in item.get("member_docs", []):
             field_name = part["name"]
@@ -904,17 +1032,10 @@ class Interface:
                 value = self.mod.types[value.children[0]]
             if value.kind not in _KERNEL_SCALARS | {"()"}:
                 raise FibrinError("borrow requires a scalar or unit result")
-        failures = [self.local(e) for e in sig.failures]
-        unmapped = set(failures) - {e.symbol for e in self.mod.exceptions} - {"py.Error"}
-        if unmapped and "py.Error" in failures:
-            types = ", ".join(sorted(unmapped))
-            raise FibrinError(
-                f'mark {types} with @py(exception="Exception") or handle it in Blood '
-                "to propagate py.Error unchanged"
-            )
-        if opts.get("show_error") and (len(failures) != 1 or failures[0] == "py.Error"):
-            raise FibrinError("show_error needs one Blood failure type implementing std.Show")
+        failures = self.resolve_failures(sig.failures, opts.get("show_error", False))
         error = identifier(opts["error"], "exception name") if "error" in opts else ""
+        if self.mod.rich_errors:
+            _check_message_constructor(error)
         if (
             error
             and not _is_builtin_error(error)
@@ -946,7 +1067,58 @@ class Interface:
                 self.reserve(name, owner)
             self.mod.functions.append(fn)
 
+    def resolve_failures(self, raw: list[str], show: bool) -> list[str]:
+        failures = [self.failure(e) for e in raw]
+        blood = set(failures) - {"py.Error"}
+        if show and (not blood or (not self.mod.rich_errors and len(failures) != 1)):
+            raise FibrinError("show_error needs one Blood failure type implementing std.Show")
+        if len(failures) < 2:
+            return failures
+        if not self.mod.rich_errors:
+            unmapped = blood - {e.symbol for e in self.mod.exceptions}
+            if unmapped and "py.Error" in failures:
+                types = ", ".join(sorted(unmapped))
+                raise FibrinError(
+                    f'mark {types} with @py(exception="Exception") or handle it in Blood '
+                    "to propagate py.Error unchanged"
+                )
+            return failures
+
+        # A wildcard can consume opaque errors only if no Python exception
+        # needs propagating and no individual Show implementation is needed.
+        opaque = blood - _STANDARD_FAILURES.keys() - self.declarations.keys()
+        if opaque and ("py.Error" in failures or show):
+            names = ", ".join(sorted(opaque))
+            reason = "propagate py.Error unchanged" if "py.Error" in failures else "use std.Show"
+            raise FibrinError(
+                f"cannot distinguish {names} in a mixed failure list. Handle it in Blood "
+                f"or translate it to a local struct or enum to {reason}"
+            )
+        for symbol in sorted(blood - opaque):
+            self.add_failure_shape(symbol)
+        return failures
+
+    def add_failure_shape(self, symbol: str) -> None:
+        if any(shape.symbol == symbol for shape in self.mod.failure_shapes):
+            return
+        shape = FailureShape(symbol)
+        if symbol in _STANDARD_FAILURES:
+            shape.fields = _STANDARD_FAILURES[symbol]
+        else:
+            item = self.declarations[symbol]
+            members = item.get("member_docs", [])
+            if item["kind"] == "struct":
+                shape.fields = [part["name"] for part in members]
+            else:
+                shape.variants = [_variant_shape(member)[0] for member in members]
+        self.mod.failure_shapes.append(shape)
+
     def load(self, items: list[dict[str, Any]]) -> Module:
+        self.declarations = {
+            item["name"].split(".")[-1]: item
+            for item in items
+            if item["kind"] in ("struct", "enum")
+        }
         pending = []
         for item in items:
             if item.get("private"):
@@ -985,10 +1157,7 @@ class Interface:
             if "get" not in modes:
                 raise FibrinError(f"setter {name!r} needs a getter")
         structs = {}
-        for item in items:
-            if item["kind"] not in ("struct", "enum"):
-                continue
-            symbol = item["name"].split(".")[-1]
+        for symbol, item in self.declarations.items():
             members = item.get("member_docs", [])
             if item["kind"] == "struct":
                 structs[symbol] = members
@@ -998,10 +1167,9 @@ class Interface:
                 variants: list[HiddenVariant] = []
                 fields = []
                 for member in members:
-                    names, args = _payload(member)
-                    keys = names or [str(i) for i in range(len(args))]
-                    variants.append(HiddenVariant(member["name"], keys, bool(names)))
-                    for key, ty in zip(keys, args, strict=True):
+                    shape, args = _variant_shape(member)
+                    variants.append(shape)
+                    for key, ty in zip(shape.members, args, strict=True):
                         fields.append({"name": f"{member['name']}.{key}", "ty": ty})
                 structs[symbol] = fields
                 self.private_types[symbol] = variants

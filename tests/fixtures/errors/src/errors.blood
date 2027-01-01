@@ -1,0 +1,199 @@
+namespace fibrin_errors
+
+/// The input failed validation.
+/// @py(exception="ValueError", name="InputError")
+pub struct Invalid { message: str, code: i64 }
+
+pub fn count(n: i64) -> i64 fails { Invalid } {
+    if n < 0 { fail Invalid { message: "expected a non-negative count", code: n } }
+    n
+}
+
+/// @py(nogil)
+pub fn result_count(n: i64) -> Result<i64, Invalid> { try count(n) }
+
+/// @py(asyncio, nogil)
+pub fn async_count(n: i64) -> i64 fails { Invalid } { count(n)? }
+
+/// @py(borrow, nogil)
+pub fn first(values: [i64]) -> i64 fails { Invalid } {
+    if values.len == 0 { fail Invalid { message: "empty input", code: 0 } }
+    count(values[0])?
+}
+
+/// @py(borrow, nogil, error="IndexError")
+pub fn first_override(values: [i64]) -> Result<i64, Invalid> { try first(values) }
+
+/// @py(borrow, nogil)
+pub fn first_result(values: [i64]) -> Result<i64, Invalid> { try first(values) }
+
+pub fn checked_list(values: Vec<i64>) -> Vec<Result<i64, Invalid>> {
+    let results: Vec<Result<i64, Invalid>> = []
+    for n in values { results.push(result_count(n)) }
+    results
+}
+
+/// @py(exception="ValueError")
+pub struct Details {
+    message: str
+    /// @py(name="status")
+    code: u64
+    retry: bool
+    weight: f32
+    label: str
+    more: Option<str>
+    cause: Option<i16>
+    priv secret: str
+    /// @py(skip)
+    hidden: u32
+    internal: Vec<i32>
+}
+
+/// @py(nogil)
+pub fn details(present: bool) fails { Details } {
+    fail Details {
+        message: "bad input", code: std.u64.MAX, retry: false, weight: 1.25,
+        label: "試験", more: if present { .Some("why") } else { .None },
+        cause: if present { .Some(-3) } else { .None }, secret: "private",
+        hidden: 42, internal: [3, 4],
+    }
+}
+
+/// @py(exception="LookupError")
+pub enum LookupIssue {
+    Absent
+    Unknown(str)
+    Index(i64)
+    Range(i64, i64)
+    Details { message: str, index: i64 }
+    /// An expired record.
+    /// @py(name="Expired")
+    Old { id: u64, temporary: bool }
+    Opaque(Vec<i64>)
+    Maybe(Option<str>)
+}
+
+pub fn lookup(n: i64) -> i64 fails { LookupIssue } {
+    match n {
+        0 => fail LookupIssue.Absent,
+        1 => fail LookupIssue.Unknown("missing value"),
+        2 => fail LookupIssue.Index(n),
+        3 => fail LookupIssue.Range(n, 5),
+        4 => fail LookupIssue.Details { message: "invalid index", index: n },
+        5 => fail LookupIssue.Old { id: std.u64.MAX, temporary: false },
+        6 => fail LookupIssue.Opaque([6]),
+        7 => fail LookupIssue.Maybe(.Some("maybe")),
+        _ => n,
+    }
+}
+
+pub fn lookup_result(n: i64) -> Result<i64, LookupIssue> { try lookup(n) }
+
+/// @py(error="IndexError")
+pub fn override_lookup(n: i64) -> Result<i64, LookupIssue> { try lookup(n) }
+
+pub fn matches(e: py.Error, name: str) -> bool needs { py.Python } fails { py.Error } {
+    e.matches(name)?
+}
+
+pub fn native_error(name: str) -> py.Error { py.exception(name, "manual") }
+
+/// @py(exception="Exception")
+pub struct NoMessage { priv message: str, code: u8 }
+
+pub fn private_message() fails { NoMessage } {
+    fail NoMessage { message: "private", code: 13 }
+}
+
+/// @py(skip)
+pub struct Exhausted { left: u64 }
+
+impl std.Show for Exhausted {
+    fn show(e: Exhausted, mut out: str) { out.push("only ${e.left} items left") }
+}
+
+impl std.Show for Invalid {
+    fn show(e: Invalid, mut out: str) { out.push("invalid count ${e.code}") }
+}
+
+/// @py(show_error)
+pub fn shown(n: i64, callback: py.Object) -> py.Object needs { py.Python } fails { Invalid, Exhausted, py.Error } {
+    if n > 5 { fail Exhausted { left: 5 } }
+    let value = count(n)?
+    callback.call([py.int(value)?])?
+}
+
+pub fn mixed(n: i64, callback: py.Object) -> py.Object needs { py.Python } fails { Invalid, LookupIssue, Exhausted, std.Malformed, py.Error } {
+    if n == 10 { fail Exhausted { left: 5 } }
+    if n == 11 { fail std.Malformed { at: 23 } }
+    let value = count(n)?
+    let index = lookup(value)?
+    callback.call([py.int(index)?])?
+}
+
+/// @py(error="ArithmeticError")
+pub fn override_mixed(n: i64, callback: py.Object) -> py.Object needs { py.Python } fails { Invalid, std.Malformed, py.Error } {
+    if n == 0 { fail std.Malformed { at: 3 } }
+    let value = count(n)?
+    callback.call([py.int(value)?])?
+}
+
+/// @py(error="ArithmeticError")
+pub fn callback_result(n: i64, callback: py.Object) -> Result<py.Object, py.Error> needs { py.Python } {
+    try { callback.call([py.int(n)?])? }
+}
+
+pub fn malformed(at: u64) fails { std.Malformed } {
+    fail std.Malformed { at }
+}
+
+pub fn standard(tag: u64) fails { std.Overflow, std.DivByZero, std.NotFound, std.os.Errno } {
+    match tag {
+        0 => fail std.Overflow {},
+        1 => fail std.DivByZero {},
+        2 => fail std.NotFound {},
+        _ => fail std.os.Errno { code: std.os.ENOENT },
+    }
+}
+
+pub fn parse_json(text: str) -> i64 fails { std.json.Bad } { std.json.decode<i64>(text)? }
+
+pub fn nested_parse(text: str) -> Vec<Result<i64, std.json.Bad>> { [try parse_json(text)] }
+
+priv fn sample_kind(tag: u64, raw: i32) -> std.sys.IoKind {
+    match tag {
+        0 => .NotFound, 1 => .Denied, 2 => .NotPermitted, 3 => .Exists,
+        4 => .NotDir, 5 => .IsDir, 6 => .Invalid, 7 => .NotEmpty,
+        8 => .TimedOut, 9 => .BrokenPipe, 10 => .WouldBlock,
+        11 => .UnexpectedEof, _ => .Other { code: raw },
+    }
+}
+
+/// @py(nogil)
+pub fn raise_io(tag: u64, path: str, raw: i32 = 0) fails { std.sys.IoError } {
+    fail std.sys.IoError { kind: sample_kind(tag, raw), path: path.clone() }
+}
+
+/// @py(borrow, nogil)
+pub fn read_first(values: [i64]) -> Result<i64, std.sys.IoError> {
+    if values.len == 0 { return .Err(.{ kind: .NotFound, path: "input" }) }
+    .Ok(values[0])
+}
+
+/// @py(error="ValueError")
+pub fn override_io(path: str) -> Result<i64, std.sys.IoError> {
+    .Err(.{ kind: .NotFound, path: path.clone() })
+}
+
+pub fn match_io(path: str) -> (bool, str) needs { py.Python } fails { py.Error } {
+    let err = py.io_error(.{ kind: .NotFound, path: path.clone() })
+    (err.matches("FileNotFoundError")?, err.describe()?)
+}
+
+pub fn read_sample(name: str) -> str fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("bad", [65u8, 255u8])?
+        std.sys.Fs.write("ok", [65u8])?
+        std.sys.Fs.read_text(name)?
+    }
+}

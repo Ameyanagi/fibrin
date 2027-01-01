@@ -59,7 +59,7 @@ FbRef fb_import(const uint8_t *s, size_t len) {
 
 /* Reuse short names so CPython's type cache sees the same string object.
  * Cache only exact strings, never resolved descriptors or their owners. */
-static PyObject *attribute_name(const uint8_t *s, size_t len) {
+PyObject *fb_attribute_name(const uint8_t *s, size_t len) {
     FbState *state = fb_frame->state;
     if (!state || !len || len > 64)
         return PyUnicode_FromStringAndSize((const char *)s, (Py_ssize_t)len);
@@ -92,7 +92,7 @@ static PyObject *attribute_name(const uint8_t *s, size_t len) {
 FbRef fb_getattr(FbRef ref, const uint8_t *s, size_t len) {
     PyObject *o = fb_lookup(ref);
     if (!o) return 0;
-    PyObject *name = attribute_name(s, len);
+    PyObject *name = fb_attribute_name(s, len);
     if (!name) return 0;
     PyObject *value = PyObject_GetAttr(o, name);
     Py_DECREF(name);
@@ -101,7 +101,7 @@ FbRef fb_getattr(FbRef ref, const uint8_t *s, size_t len) {
 int32_t fb_setattr(FbRef ref, const uint8_t *s, size_t len, FbRef val) {
     PyObject *o = fb_lookup(ref), *v = val ? fb_lookup(val) : NULL;
     if (!o || (val && !v)) return -1;
-    PyObject *name = attribute_name(s, len);
+    PyObject *name = fb_attribute_name(s, len);
     if (!name) return -1;
     int rc = PyObject_SetAttr(o, name, v);
     Py_DECREF(name);
@@ -216,7 +216,7 @@ FbRef fb_call_method(FbRef ref, const uint8_t *s, size_t len, const FbObject *it
                      FbRef kwargs) {
     PyObject *o = fb_lookup(ref);
     if (!o) return 0;
-    PyObject *name = attribute_name(s, len);
+    PyObject *name = fb_attribute_name(s, len);
     if (!name) return 0;
     PyObject *result = invoke_object(o, name, items, n, kwargs);
     Py_DECREF(name);

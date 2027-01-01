@@ -1,0 +1,116 @@
+namespace fibrin_errors
+
+// Native only. Observe the real slots used by py.save_error rather than
+// asserting that a second copy of the algorithm agrees with itself.
+@derive(Copy, Eq, std.Hash)
+priv enum Stage { Empty, Pending, Taken, Replaced, Finished, Invalid }
+
+@derive(Copy, Eq, Show)
+priv enum Event { Save, Take, RetryFirst, WrongType }
+
+priv struct Handoff {}
+
+impl verify.Named<Event> for Handoff {
+    fn action_name(_m: Self, a: Event) -> str { "$a" }
+}
+
+impl verify.Model<Stage, Event> for Handoff {
+    fn init(_m: Self, mut out: Vec<Stage>) { out.push(.Empty) }
+
+    fn actions(_m: Self, state: Stage, mut out: Vec<Event>) {
+        match state {
+            .Empty => out.push(.Save),
+            .Pending => { out.push(.Take); out.push(.WrongType) },
+            .Taken => { out.push(.RetryFirst); out.push(.Save) },
+            .Replaced => { out.push(.RetryFirst); out.push(.Take); out.push(.WrongType) },
+            .Finished => { out.push(.RetryFirst); out.push(.Take) },
+            .Invalid => {},
+        }
+    }
+
+    fn step(_m: Self, state: Stage, a: Event) -> Option<Stage> {
+        match a {
+            .Save => .Some(if state is .Empty { Stage.Pending } else { Stage.Replaced }),
+            .Take => .Some(if state is .Pending { Stage.Taken } else { Stage.Finished }),
+            .RetryFirst | .WrongType => .Some(state),
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fault { None, WrongBox, StaleAlias, LoseDetail }
+
+priv struct Slots {
+    first: u64 = 0
+    current: u64 = 0
+    fault: Fault = .None
+    taken: bool = false
+    broken: bool = false
+}
+
+impl verify.Sut<Stage, Event> for Slots {
+    fn reset(mut s: Self) {
+        if s.current != 0 { let _ = std.hot.try_box_into_inner<py.Error>(s.current) }
+        s.first = 0
+        s.current = 0
+        s.taken = false
+        s.broken = false
+    }
+
+    fn apply(mut s: Self, a: Event) fails { verify.Refused } {
+        match a {
+            .Save => {
+                let err = if s.first == 0 { py.value_error("first") }
+                    else if s.fault is .LoseDetail { py.index_error("") }
+                    else { py.index_error("second") }
+                s.current = py.save_error(move err)
+                if s.current == 0 || s.current == std.u64.MAX { fail verify.Refused {} }
+                if s.first == 0 { s.first = s.current }
+                s.taken = false
+            },
+            .WrongType => {
+                s.broken = std.hot.try_box_into_inner<u64>(s.current).is_some()
+            },
+            .RetryFirst => {
+                let id = if s.fault is .StaleAlias { s.current } else { s.first }
+                s.broken = std.hot.try_box_into_inner<py.Error>(id).is_some()
+            },
+            .Take => {
+                if s.fault is .WrongBox {
+                    s.taken = std.hot.try_box_into_inner<u64>(s.current).is_some()
+                    return
+                }
+                let got = std.hot.try_box_into_inner<py.Error>(s.current)
+                if s.taken { s.broken = got.is_some(); return }
+                let .Some(e) = got else { s.broken = true; return }
+                s.taken = true
+                let expected = if s.current == s.first { "ValueError" } else { "IndexError" }
+                let detail = if s.current == s.first { "first" } else { "second" }
+                s.broken = e.kind != expected || e.message != detail
+            },
+        }
+    }
+
+    fn observe(s: Self) -> Stage {
+        if s.broken { return .Invalid }
+        if s.first == 0 { return .Empty }
+        if s.current == s.first { if s.taken { .Taken } else { .Pending } }
+        else { if s.taken { .Finished } else { .Replaced } }
+    }
+}
+
+test "native error slots are single-use and stale handles cannot steal the next error" {
+    let spec = verify.spec<Handoff, Stage, Event>(Handoff {})
+    let graph = spec.explore(.{ name: "saved error", deadlock: true })
+    assert graph.is_exhausted()
+    assert graph.states_len() == 5 && graph.generated_edges() == 10
+    let live = Slots {}
+    spec.conform(graph, mut live, .{})
+    live.reset()
+    for fault in [Fault.WrongBox, .StaleAlias, .LoseDetail] {
+        let mutant = Slots { fault }
+        let broken = spec.try_conform(graph, mut mutant, .{})
+        mutant.reset()
+        verify.breaks("$fault", broken, .{ kind: .Some(.ConformDrift) }).assert_caught()
+    }
+}

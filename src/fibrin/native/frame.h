@@ -156,6 +156,7 @@ PyObject *fb_finish(FbFrame *frame, FbRef result);
 void fb_trap(void);
 FbRef fb_keep(PyObject *owned);
 PyObject *fb_lookup(FbRef ref);
+PyObject *fb_attribute_name(const uint8_t *s, size_t len);
 PyObject *fb_lookup_root(FbFrame *frame, FbRef ref);
 Py_buffer *fb_view(FbRef ref, bool writable);
 FbRef fb_arg(uint64_t i);
@@ -164,6 +165,7 @@ FbRef fb_buffer(FbRef ref, bool writable);
 int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
             bool write);
 int fb_number(size_t arg, const char *dtype, FbNumber *out);
+void fb_return_loans(void);
 void fb_detach(void);
 void fb_attach(void);
 #endif

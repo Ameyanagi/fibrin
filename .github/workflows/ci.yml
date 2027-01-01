@@ -73,6 +73,8 @@ jobs:
           PYTHONMALLOC=debug python -X dev -m pytest -q
           fibrin verify examples/hello --engine both
           fibrin verify examples/arrays --engine both
+          fibrin verify tests/fixtures/errors --engine native --release
+          fibrin verify tests/fixtures/errors --engine vm --blood-only -k portable
           fibrin run examples/embed.blood -- Ada
           fibrin run examples/hello -- Ada
       - name: Build from an sdist and exercise the installed extension
@@ -137,4 +139,5 @@ jobs:
           mkdocs build --strict
           fibrin check tests/fixtures/core --offline
           fibrin check tests/fixtures/arrays --offline
+          fibrin check tests/fixtures/errors --offline
           fibrin check benchmarks --offline

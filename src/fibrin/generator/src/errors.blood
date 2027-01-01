@@ -9,7 +9,36 @@ priv fn exception_for(m: Module, ty: str) -> Option<u64> {
     .None
 }
 
-priv fn variant_arms(exc: ExceptionDef, prefix: str, kind: str) -> str {
+priv fn detail_value(ty: str, value: str) -> str {
+    if ty == "str" { return "py.Detail.Text($value.clone())" }
+    if ty == "bool" { return "py.Detail.Bool($value)" }
+    if ty == "i64" { return "py.Detail.Int($value)" }
+    if ty == "u64" { return "py.Detail.Uint($value)" }
+    if ty == "f64" { return "py.Detail.Float($value)" }
+    if ty.starts_with("i") { return "py.Detail.Int($value.to_i64())" }
+    if ty.starts_with("u") { return "py.Detail.Uint($value.to_u64())" }
+    "py.Detail.Float($value.to_f64())"
+}
+
+// Read the payload by reference: an Err in a collection cannot donate
+// ownership of its strings. A function override selects the exact class
+// and never writes the original type's fields onto an unrelated exception.
+priv fn mapped_error(name: str, msg: str, fields: Vec<ErrorDetail>, prefix: str) -> str {
+    if fields.is_empty() {
+        return "py.exception(if kind.is_empty() { \"$name\" } else { kind.clone() }, shown ?? $msg)"
+    }
+    let args = ""
+    for field in fields {
+        let value = "$prefix${field.source}"
+        let detail = if field.optional {
+            "if $value is .Some(item) { ${detail_value(field.ty, "item")} } else { py.Detail.Absent }"
+        } else { detail_value(field.ty, value) }
+        append_arg(mut args, "(\"${field.name}\", $detail)")
+    }
+    "{ let message = shown ?? $msg; if kind.is_empty() { py.detailed_error(\"$name\", message, [$args]) } else { py.exception(kind, message) } }"
+}
+
+priv fn variant_arms(exc: ExceptionDef, prefix: str, kind: str, rich: bool = false) -> str {
     let out = ""
     let displayable: Vec<str> = [
         "str", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
@@ -28,24 +57,129 @@ priv fn variant_arms(exc: ExceptionDef, prefix: str, kind: str) -> str {
                     message = "detail$i"
                 }
             } else {
-                append_arg(mut args, "${pattern}_")
+                let bind = "_"
+                for d in v.details { if d.source == "$i" { bind = "detail$i" } }
+                append_arg(mut args, "$pattern$bind")
                 append_arg(mut values, "...")
             }
         }
         let pattern = if named { " { $args }" } else if args.is_empty() { "" } else { "($args)" }
+        let label = if rich { v.alias } else { v.name }
         let msg = if !message.is_empty() { message.clone() }
             else if v.args.len() == 1 && v.args[0] == "str" { "detail0" }
-            else if values.is_empty() { "\"${v.name}\"" }
-            else { "\"${v.name}($values)\"" }
-        out.push("$prefix.r#${v.name}$pattern => fail py.exception($kind, $msg), ")
+            else if values.is_empty() { "\"$label\"" }
+            else { "\"$label($values)\"" }
+        let body = if rich { mapped_error("${exc.name}.${v.alias}", msg, v.details, "detail") }
+            else { "fail py.exception($kind, $msg)" }
+        out.push("$prefix.r#${v.name}$pattern => $body, ")
     }
     out
+}
+
+fn emit_errors(m: Module, mut out: str) {
+    if !m.rich_errors { return }
+    for i in 0..m.exceptions.len() {
+        let exc = m.exceptions[i]
+        if exc.symbol.is_empty() { continue }
+        let used = false
+        for f in m.functions { if f.failures.contains(exc.symbol) { used = true } }
+        for t in m.types { if t.failure == exc.symbol { used = true } }
+        if !used { continue }
+        out.push("\npriv fn fibrin_error_$i(e: r#${exc.symbol}, kind: str, shown: Option<str>) -> py.Error {\n    ")
+        if exc.variants.is_empty() {
+            let msg = if exc.message { "e.message" } else { "\"${exc.name}\"" }
+            out.push(mapped_error(exc.name, msg, exc.details, "e.r#"))
+        } else {
+            out.push("match e { ${variant_arms(exc, "", "", true)} }")
+        }
+        out.push("\n}\n")
+    }
+}
+
+// Both a caught failure and a borrowed Result bind the error as e. Keep
+// the class choice and its message identical across the two entry points.
+priv fn translate(m: Module, ty: str, kind: str, show: bool, fallback: str) -> Option<str> {
+    if exception_for(m, ty) is .Some(i) {
+        let exc = m.exceptions[i]
+        let shown = if show { ".Some(\"$$e\")" }
+            else if !exc.message && exc.variants.is_empty() && !fallback.is_empty() {
+                ".Some(\"$fallback\")"
+            } else { ".None" }
+        return .Some("fibrin_error_$i(e, $kind, $shown)")
+    }
+    if ty == "std.sys.IoError" || ty == "std.os.Errno" {
+        let io = ty == "std.sys.IoError"
+        let adapter = if io { "io_error" } else { "errno_error" }
+        let msg = if io || show { "\"$$e\"" } else { "e.message()" }
+        return .Some("if $kind.is_empty() { py.$adapter(e) } else { py.exception($kind, $msg) }")
+    }
+    let (base, message) = match ty {
+        "std.Malformed" => ("ValueError", "\"malformed input at byte $${e.at}\""),
+        "std.json.Bad" => ("ValueError", "e.format()"),
+        "std.NotFound" => ("LookupError", "\"not found\""),
+        "std.Overflow" => ("OverflowError", "\"arithmetic overflow\""),
+        "std.DivByZero" => ("ZeroDivisionError", "\"division by zero\""),
+        _ => if show { ("RuntimeError", "\"$$e\"") } else { return .None },
+    }
+    let msg = if show { "\"$$e\"" } else { message.clone() }
+    .Some("py.exception(if $kind.is_empty() { \"$base\" } else { $kind.clone() }, $msg)")
+}
+
+// Blood requires concrete patterns for a multi-type catch. Rebind the
+// selected type inside its own arm so formatting can use that type's Show.
+priv fn catch_shape(ty: str, fields: Vec<str>, named: bool, body: str, bind: bool) -> str {
+    let args = ""
+    for i in 0..fields.len() {
+        let label = if named { "r#${fields[i]}: " } else { "" }
+        let value = if bind { "part$i" } else { "_" }
+        append_arg(mut args, "$label$value")
+    }
+    let pattern = if named { "$ty { $args }" }
+        else if args.is_empty() { ty.clone() } else { "$ty($args)" }
+    if bind { "$pattern => { let e = $pattern; fail $body }, " }
+    else { "$pattern => fail $body, " }
+}
+
+priv fn rich_call(m: Module, f: Function, call: str) -> str {
+    let arms = ""
+    let fallback = "${f.name} failed"
+    let other = if f.error.is_empty() { "RuntimeError" } else { f.error.clone() }
+    let generic = "py.exception(\"$other\", \"$fallback\")"
+    let opaque = false
+    for failure in f.failures {
+        if failure == "py.Error" { continue }
+        let mapped = translate(m, failure, "\"${f.error}\"", f.show_error, fallback)
+        let body = mapped ?? generic
+        if f.failures.len() == 1 {
+            let bind = if mapped.is_some() { "e" } else { "_" }
+            arms.push("$bind => fail $body")
+            continue
+        }
+        let found = false
+        for shape in m.failure_shapes {
+            if shape.symbol != failure { continue }
+            found = true
+            let prefix = if failure.starts_with("std.") { "" } else { "r#" }
+            let ty = "$prefix$failure"
+            if shape.variants.is_empty() {
+                arms.push(catch_shape(ty, shape.fields, true, body, mapped.is_some()))
+            }
+            for v in shape.variants {
+                arms.push(catch_shape("$ty.r#${v.name}", v.members, v.named, body, mapped.is_some()))
+            }
+        }
+        if !found { opaque = true }
+    }
+    if f.failures.contains("py.Error") { arms.push("_ => ?") }
+    else if opaque { arms.push("_ => fail $generic") }
+    "$call catch { $arms }"
 }
 
 fn checked_call(m: Module, f: Function) -> str {
     let call = call_expression(m, f)
     if f.failures.is_empty() { return call }
     if f.failures.len() == 1 && f.failures[0] == "py.Error" { return "$call?" }
+    if m.rich_errors { return rich_call(m, f, call) }
     let arms = ""
     let fallback = false
     let propagate = false
@@ -78,6 +212,9 @@ fn checked_call(m: Module, f: Function) -> str {
 
 fn result_error(m: Module, t: Type) -> str {
     if t.failure == "py.Error" { return "fail e.clone()" }
+    if m.rich_errors {
+        if translate(m, t.failure, "kind", false, "") is .Some(expr) { return "fail $expr" }
+    }
     let fallback = "RuntimeError"
     let msg = if t.failure == "str" { "e" } else { "\"$$e\"" }
     if exception_for(m, t.failure) is .Some(i) {

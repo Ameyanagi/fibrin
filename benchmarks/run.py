@@ -14,6 +14,7 @@ import sys
 import tempfile
 import timeit
 import zipfile
+from array import array
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -62,6 +63,26 @@ def timings(arrays):
         "compare_2m": measure("s.compare(s)", s=s),
         "history_last_1m": measure("h.last()", h=h),
     }
+    # A pre-existing comparison wheel may predate the error cases.
+    if hasattr(m, "checked_first"):
+        for name, fn, ok, bad in [
+            ("fails", m.checked, 7, -1),
+            ("result", m.checked_result, 7, -1),
+            ("kernel", m.checked_first, array("q", [7]), array("q", [-1])),
+        ]:
+            assert fn(ok) == 7
+            try:
+                fn(bad)
+            except m.InputError as error:
+                assert error.args == ("negative input",)
+                if hasattr(m.InputError, "code"):
+                    assert error.code == -1
+            else:
+                raise AssertionError("missing benchmark error")
+            results[f"{name}_success"] = measure("fn(ok)", fn=fn, ok=ok)
+            results[f"{name}_raise"] = measure(
+                "try: fn(bad)\nexcept error: pass", fn=fn, bad=bad, error=m.InputError
+            )
     if arrays:
         import fibrin_arrays as a
         import numpy as np

@@ -25,6 +25,8 @@ python benchmarks/run.py --arrays --json
 
 The [runner](../benchmarks/run.py) builds optimized wheels, unpacks them in a temporary directory and runs isolated Python processes. `--arrays` adds the [array kernels](../tests/fixtures/arrays/src/arrays.blood) and requires NumPy. Without it, the [core benchmark](../benchmarks/src/bench.blood) needs only the standard library and Fibrin.
 
+The `fails_success`, `result_success` and `kernel_success` cases measure successful calls with a declared failure, a returned `Result` and a borrowed slice. Their `_raise` counterparts include constructing and catching an `InputError`. The benchmark enables [rich errors](errors.md#enable-rich-errors) with one signed integer detail. Build a second wheel with `rich-errors = false` in the benchmark project to measure the same calls with message-only exceptions.
+
 To compare two versions, build this same benchmark with each version and pass the corresponding wheel to the runner. The second command accepts an existing wheel even when the current checkout has changed.
 
 ```sh

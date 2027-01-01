@@ -165,6 +165,47 @@ def test_concurrent_method_name_collisions(core):
 
 
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="requires concurrent.interpreters")
+def test_nested_exceptions_are_interpreter_local():
+    from concurrent import interpreters
+
+    target = Target.detect()
+    project = Project.load(Path(__file__).parent / "fixtures/errors")
+    if not target.free_threaded:
+        project = replace(project, abi3="3.12")
+    with build_dir(project, release=False) as build:
+        artifact = build.compile(target)
+        children = []
+        try:
+            for index in range(2):
+                child = interpreters.create()
+                children.append(child)
+                child.exec(
+                    f"""
+import sys
+sys.path.insert(0, {str(artifact.extension.parent)!r})
+import fibrin_errors as m
+assert not hasattr(m.LookupIssue.Index, 'marker')
+m.LookupIssue.Index.marker = {index}
+"""
+                )
+            for index, child in enumerate(children):
+                child.exec(
+                    f"""
+try:
+    m.lookup(2)
+except m.LookupIssue.Index as e:
+    assert e.marker == {index} and e.value == 2
+    assert m.matches(e, "LookupIssue.Index")
+else:
+    raise AssertionError('missing nested exception')
+"""
+                )
+        finally:
+            for child in children:
+                child.close()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="requires concurrent.interpreters")
 def test_interpreter_local_types_and_exceptions(core):
     from concurrent import interpreters
 

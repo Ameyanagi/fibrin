@@ -274,7 +274,9 @@ class Build:
                 items.append(item)
             if expected:
                 raise FibrinError(f"the Blood compiler omitted {min(expected)} from the interface")
-        spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
+        spec = Module(
+            p.module, p.namespace, str(p.metadata.version), p.doc, rich_errors=p.rich_errors
+        )
         return Interface(spec, p.explicit, host=p.manifest is not None, externs=self.externs).load(
             items
         )

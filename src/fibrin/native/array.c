@@ -110,8 +110,8 @@ static int coordinates(const Py_buffer *v, const int64_t *input, size_t rank, Py
     return 0;
 }
 
-/* Each capsule stays in the call frame through fb_finish, including on
- * traps. Validate every loan before the C adapter enters the Blood export. */
+/* The frame owns each capsule until the kernel returns its loans or
+ * fb_finish cleans up the frame, including on traps. */
 int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
             bool write) {
     FbRef obj = fb_arg(arg);

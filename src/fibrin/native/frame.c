@@ -293,6 +293,13 @@ int32_t fb_rewind(FbRef mark) {
     return 0;
 }
 
+/* A kernel frame owns only its argument handles and the loan capsules.
+ * The base checkpoint cannot expire. Drop them before running constructors,
+ * which can reenter this module or resize the exporters. */
+void fb_return_loans(void) {
+    fb_rewind(fb_frame->base);
+}
+
 void fb_converting_operand(bool active) {
     fb_frame->converting_operand = active;
 }
@@ -373,10 +380,14 @@ FbRef fb_capture(void) {
 }
 
 static PyObject *fb_error_class(const uint8_t *text, size_t len) {
-    PyObject *name = PyUnicode_FromStringAndSize((const char *)text, (Py_ssize_t)len);
+    /* A nested exception is a single variant on a module exception class.
+     * Do not resolve arbitrary paths through module objects or builtins. */
+    const uint8_t *dot = len ? memchr(text, '.', len) : NULL;
+    size_t size = dot ? (size_t)(dot - text) : len;
+    PyObject *name = fb_attribute_name(text, size);
     if (!name) return NULL;
     PyObject *kind = PyObject_GetAttr(fb_frame->module, name);
-    if (!kind && PyErr_ExceptionMatches(PyExc_AttributeError)) {
+    if (!dot && !kind && PyErr_ExceptionMatches(PyExc_AttributeError)) {
         PyErr_Clear();
         PyObject *builtins = PyImport_ImportModule("builtins");
         if (builtins) kind = PyObject_GetAttr(builtins, name);
@@ -386,6 +397,18 @@ static PyObject *fb_error_class(const uint8_t *text, size_t len) {
     if (kind && !PyExceptionClass_Check(kind)) {
         Py_CLEAR(kind);
         PyErr_SetString(PyExc_TypeError, "expected an exception class");
+    }
+    if (kind && dot) {
+        PyObject *parent = kind;
+        PyObject *member = fb_attribute_name(dot + 1, len - size - 1);
+        kind = member ? PyObject_GetAttr(parent, member) : NULL;
+        Py_XDECREF(member);
+        if (kind && (!PyExceptionClass_Check(kind) ||
+                     !PyType_IsSubtype((PyTypeObject *)kind, (PyTypeObject *)parent))) {
+            Py_CLEAR(kind);
+            PyErr_SetString(PyExc_TypeError, "expected a nested exception class");
+        }
+        Py_DECREF(parent);
     }
     return kind;
 }
@@ -403,6 +426,13 @@ FbRef fb_exception_type(FbRef ref, const uint8_t *kind, size_t n) {
     if (!ref) return fb_keep(fb_error_class(kind, n));
     PyObject *value = fb_exception_instance(ref);
     return value ? fb_keep(Py_NewRef((PyObject *)Py_TYPE(value))) : 0;
+}
+
+/* CPython adds implicit context when setting a new exception. Restoring
+ * an exception captured from a callback must keep its context untouched. */
+void fb_raise_instance(FbRef ref) {
+    PyObject *value = fb_exception_instance(ref);
+    if (value) PyErr_SetObject((PyObject *)Py_TYPE(value), value);
 }
 
 void fb_restore(FbRef ref, const uint8_t *kind, size_t n, const uint8_t *message, size_t len) {

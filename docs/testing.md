@@ -21,6 +21,14 @@ New projects include a seeded Blood test. For shrinking and generated data, add 
 
 ## Test Fibrin itself
 
+The [error fixture](../tests/fixtures/errors/src/errors.blood) tests the same bindings from both languages. Its [property tests](../tests/fixtures/errors/src/errors_tests.blood) compare `fails` and `Result` and check the platform error numbers. A native [state model](../tests/fixtures/errors/src/handoff_tests.blood) checks that a saved kernel error can be taken exactly once, including after its slot is reused. The VM runs the portable properties. The in-memory filesystem and saved error slots require native execution.
+
+```sh
+fibrin verify tests/fixtures/errors --engine native --release
+fibrin verify tests/fixtures/errors --engine vm --blood-only -k portable
+python -m pytest -q tests/test_errors.py tests/test_rich_errors.py tests/test_stubs.py
+```
+
 The integration suite builds a real extension from [the core fixture](../tests/fixtures/core/src/core.blood), installs its wheel into a temporary directory, and imports it with the active interpreter. Run the suite in a virtual environment with Blood, Clang and CPython development headers available.
 
 ```sh

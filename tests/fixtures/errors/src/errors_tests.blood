@@ -1,0 +1,61 @@
+namespace fibrin_errors
+
+// Compare two real Blood entry points on every drawn input. Check the
+// independent success/failure oracle too, so two identical mistakes fail.
+priv fn parity(n: i64) -> bool {
+    let a = try count(n)
+    let b = result_count(n)
+    match a {
+        .Ok(value) => {
+            let .Ok(other) = b else { return false }
+            n >= 0 && value == n && other == n
+        },
+        .Err(err) => {
+            let .Err(other) = b else { return false }
+            n < 0 && err.code == n && err.message == "expected a non-negative count"
+                && other.code == err.code && other.message == err.message
+        },
+    }
+}
+
+test "portable fail and Result agree on kind, message, value and signed detail" (seed: u64) {
+    for n in [std.i64.MIN, -1i64, 0i64, 1i64, std.i64.MAX] { assert parity(n) }
+    verify.property(seed: seed, trials: 512) { mut t => parity(t.draw<i64>()) }
+}
+
+test "portable all 13 IO kinds keep a platform number or the EOF case" {
+    let numbers = [std.os.ENOENT, std.os.EACCES, std.os.EPERM, std.os.EEXIST,
+        std.os.ENOTDIR, std.os.EISDIR, std.os.EINVAL, std.os.ENOTEMPTY,
+        std.os.ETIMEDOUT, std.os.EPIPE, std.os.EAGAIN]
+    for i in 0..numbers.len() {
+        assert py.io_number(sample_kind(i, -701)) == .Some(numbers[i])
+    }
+    assert py.io_number(sample_kind(11, -701)).is_none()
+    assert py.io_number(sample_kind(12, -701)) == .Some(-701)
+}
+
+test "portable other IO codes are preserved without reinterpretation" (seed: u64) {
+    verify.property(seed: seed, trials: 512) { mut t =>
+        let number = t.draw<i32>()
+        py.io_number(.Other { code: number }) == .Some(number)
+    }
+}
+
+// The actual two-type operation used by the Python extension.
+priv enum ReadOutcome { Text(str), Io(std.sys.IoKind, str), Malformed(u64) }
+
+priv fn read_outcome(name: str) -> ReadOutcome {
+    let text = read_sample(name) catch {
+        std.sys.IoError { kind, path } => return .Io(kind, path),
+        std.Malformed { at } => return .Malformed(at),
+    }
+    .Text(text)
+}
+
+test "native mixed failures stay distinct with an in-memory filesystem" {
+    let missing = "missing-item.json"
+    let .Io(kind, path) = read_outcome(missing) else { assert false; return }
+    assert path == missing && py.io_number(kind) == .Some(std.os.ENOENT)
+    assert read_outcome("bad") is .Malformed(1)
+    assert read_outcome("ok") is .Text("A")
+}

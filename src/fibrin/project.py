@@ -71,6 +71,7 @@ class Project:
     gil_used: bool = False
     compatibility: str = "native"
     native_inputs: tuple[str, ...] = ()
+    rich_errors: bool = False
 
     @property
     def dist_name(self) -> str:
@@ -146,6 +147,7 @@ class Project:
             "source",
             "python-source",
             "explicit",
+            "rich-errors",
             "toolchain",
             "abi3",
             "gil-used",
@@ -205,6 +207,7 @@ class Project:
             _get(table, "gil-used", False, bool),
             validate_policy(_get(table, "compatibility", "native", str)),
             native_inputs,
+            _get(table, "rich-errors", False, bool),
         )
 
 

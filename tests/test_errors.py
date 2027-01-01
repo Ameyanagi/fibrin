@@ -1,3 +1,5 @@
+from array import array
+
 import pytest
 
 
@@ -6,6 +8,8 @@ def test_mixed_errors(core):
     assert issubclass(core.LookupIssue, LookupError)
     assert core.InputError.__doc__ == "The input failed validation."
     assert core.LookupIssue.__module__ == "fibrin_probe"
+    assert not hasattr(core.LookupIssue, "Index")
+    assert not hasattr(core.InputError, "code")
     assert core.validate_and_call(42, str) == "42"
     for n, error, text in [
         (-1, core.InputError, "negative argument"),
@@ -18,6 +22,8 @@ def test_mixed_errors(core):
     ]:
         with pytest.raises(error) as info:
             core.validate_and_call(n, None)
+        assert type(info.value) is error
+        assert vars(info.value) == {}
         assert info.value.args == (text,)
 
     original = KeyError("preserve me")
@@ -100,6 +106,43 @@ def test_chain_preserves_cause_and_trace(core):
     assert info.value.__notes__ == ["while calling the validator"]
     assert info.value.__suppress_context__
     assert original.__traceback__.tb_frame.f_code.co_name == "validate"
+
+
+def test_fresh_exception_keeps_active_context(core):
+    def validate():
+        raise KeyError("invalid")
+
+    try:
+        raise OSError("outer")
+    except OSError as outer:
+        with pytest.raises(core.InputError) as info:
+            core.as_cause(validate)
+        assert info.value.__context__ is outer
+        assert isinstance(info.value.__cause__, KeyError)
+        assert info.value.__notes__ == ["while calling the validator"]
+
+        error = ValueError("fresh")
+        with pytest.raises(ValueError) as caught:
+            core.Failure(error, []).reraise()
+        assert caught.value is error
+        assert error.__context__ is outer
+
+
+def test_kernel_releases_all_loans_before_exception_init(arrays, monkeypatch):
+    left = array("d", [1.0, 2.0])
+    right = array("d", [3.0])
+
+    class CheckLoans(ValueError):
+        def __init__(self, message):
+            left.append(4.0)
+            right.append(5.0)
+            assert arrays.dot(right, right) == 34.0
+            super().__init__(message)
+
+    monkeypatch.setattr(arrays, "ValueError", CheckLoans, raising=False)
+    with pytest.raises(CheckLoans, match="different vector lengths"):
+        arrays.dot(left, right)
+    assert (len(left), len(right)) == (3, 2)
 
 
 def test_stored_errors_keep_identity_and_collect_cycles(core):

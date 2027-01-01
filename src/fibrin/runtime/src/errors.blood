@@ -3,9 +3,33 @@ namespace py
 /// An exception from CPython keeps its original type, value and traceback.
 /// Blood errors can be constructed without access to the Python interpreter.
 pub struct Error {
-    priv instance_id: u64 = 0
+    priv payload: ErrorPayload = .Message
     kind: str
     message: str
+}
+
+// No Python objects or borrowed slices may be saved by a detached kernel.
+// The generated adapter owns strings and allocates the field list only
+// after an error occurs. Its size is independent of the user's error types.
+pub enum Detail { Absent, Bool(bool), Int(i64), Uint(u64), Float(f64), Text(str) }
+
+priv enum ErrorPayload {
+    Message
+    Captured(u64)
+    Fresh(u64)
+    Fields(Vec<(str, Detail)>)
+    Os(i32, str)
+}
+
+pub fn detailed_error(kind: str, message: str, move fields: Vec<(str, Detail)>) -> Error {
+    Error { kind: kind.clone(), message: message.clone(), payload: .Fields(move fields) }
+}
+
+priv fn Detail.object(d: Detail) -> Object needs { Python } fails { Error } {
+    match d {
+        .Absent => none()?, .Bool(v) => boolean(v)?, .Int(v) => int(v)?,
+        .Uint(v) => uint(v)?, .Float(v) => float(v)?, .Text(v) => string(v)?,
+    }
 }
 
 impl std.Show for Error {
@@ -32,40 +56,57 @@ pub fn not_implemented_error(message: str) -> Error { exception("NotImplementedE
 pub fn overflow_error(message: str) -> Error { exception("OverflowError", message) }
 pub fn stop_iteration() -> Error { exception("StopIteration", "") }
 
-priv fn captured(instance_id: u64) -> Error {
-    Error { instance_id, kind: "PythonError", message: "exception in Python" }
+priv fn instance_error(id: u64, captured: bool) -> Error {
+    let payload: ErrorPayload = if captured { .Captured(id) } else { .Fresh(id) }
+    Error { payload, kind: "PythonError", message: "exception in Python" }
 }
 
 priv fn capture() -> Error needs { Python } {
-    captured(Python.capture())
+    instance_error(Python.capture(), true)
 }
 
 /// Turn an existing Python exception into a failure without formatting it.
 pub fn Object.as_error(o: Object) -> Error needs { Python } fails { Error } {
     let _ = checked(Python.exception_type(o.id, ""))?
-    captured(o.id)
+    instance_error(o.id, false)
 }
 
 /// Available for an error originating in Python, including a callback failure.
 pub fn Error.value(e: Error) -> Option<Object> {
-    if e.instance_id == 0 { .None } else { .Some(Object { id: e.instance_id }) }
+    match e.payload {
+        .Captured(id) | .Fresh(id) => if id == 0 { .None } else { .Some(Object { id }) },
+        _ => .None,
+    }
 }
 
 /// Resolve extension-defined and builtin exceptions in this interpreter.
 pub fn Error.type_object(e: Error) -> Object needs { Python } fails { Error } {
-    checked(Python.exception_type(e.instance_id, e.kind))?
+    // OSError selects a subclass only when CPython sees the errno.
+    if e.payload is .Os(_, _) { return checked(Python.exception_type(e.as_object()?.id, ""))? }
+    let id = if e.value() is .Some(o) { o.id } else { 0u64 }
+    checked(Python.exception_type(id, e.kind))?
 }
 
 /// Get a Python exception instance, creating one for a Blood failure.
 pub fn Error.as_object(e: Error) -> Object needs { Python } fails { Error } {
     if e.value() is .Some(o) { return o }
-    let cls = e.type_object()?
+    let cls = checked(Python.exception_type(0, e.kind))?
     if e.kind == "StopIteration" && e.message.is_empty() { return cls.call([])? }
-    cls.call([string(e.message)?])?
+    if e.payload is .Os(code, path) {
+        let args: Vec<Object> = [int(code.to_i64())?, string(e.message)?]
+        if !path.is_empty() { args.push(string(path)?) }
+        return cls.call(args)?
+    }
+    let value = cls.call([string(e.message)?])?
+    if e.payload is .Fields(fields) {
+        for field in fields { value.setattr(field.0, field.1.object()?)? }
+    }
+    value
 }
 
 pub fn Error.describe(e: Error) -> str needs { Python } fails { Error } {
     if e.value() is .Some(o) { return o.to_string()? }
+    if e.payload is .Os(_, _) { return e.as_object()?.to_string()? }
     e.message.clone()
 }
 
@@ -78,16 +119,24 @@ pub fn Error.matches(e: Error, name: str) -> bool needs { Python } fails { Error
 pub fn Error.with_cause(e: Error, cause: Error) -> Error needs { Python } fails { Error } {
     let value = e.as_object()?
     value.setattr("__cause__", cause.as_object()?)?
-    captured(value.id)
+    instance_error(value.id, e.payload is .Captured(_))
 }
 
 pub fn Error.with_note(e: Error, note: str) -> Error needs { Python } fails { Error } {
     let value = e.as_object()?
     let _ = value.method("add_note", [string(note)?])?
-    captured(value.id)
+    instance_error(value.id, e.payload is .Captured(_))
 }
 
 pub fn Error.raise(e: Error) -> u64 needs { Python } {
-    Python.restore(e.instance_id, e.kind, e.message)
+    match e.payload {
+        .Message => Python.restore(0, e.kind, e.message),
+        .Captured(id) => Python.restore(id, e.kind, e.message),
+        .Fresh(id) => Python.raise_instance(id),
+        .Fields(_) | .Os(_, _) => match try e.as_object() {
+            .Ok(value) => Python.raise_instance(value.id),
+            .Err(other) => { let _ = other.raise() },
+        },
+    }
     0
 }

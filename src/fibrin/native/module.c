@@ -55,24 +55,6 @@ static PyObject *make_enum(PyObject *m, const FbTypeSpec *spec) {
     return type;
 }
 
-static int register_error(PyObject *m, const FbException *spec) {
-    PyObject *builtins = PyImport_ImportModule("builtins");
-    if (!builtins) return -1;
-    PyObject *base = PyObject_GetAttrString(builtins, spec->base);
-    Py_DECREF(builtins);
-    if (!base) return -1;
-    const char *module = PyModule_GetName(m);
-    PyObject *name = module ? PyUnicode_FromFormat("%s.%s", module, spec->name) : NULL;
-    const char *qualified = name ? PyUnicode_AsUTF8AndSize(name, NULL) : NULL;
-    PyObject *cls = qualified ? PyErr_NewExceptionWithDoc(qualified, spec->doc, base, NULL) : NULL;
-    Py_XDECREF(name);
-    Py_DECREF(base);
-    if (!cls) return -1;
-    int rc = PyModule_AddObjectRef(m, spec->name, cls);
-    Py_DECREF(cls);
-    return rc;
-}
-
 static int add_static(PyObject *module, PyObject *type, PyMethodDef *def) {
     PyObject *name = PyModule_GetNameObject(module);
     if (!name) return -1;
@@ -91,7 +73,7 @@ static int add_static(PyObject *module, PyObject *type, PyMethodDef *def) {
     return rc;
 }
 
-static int add_match_args(PyObject *type, const char *names) {
+static int add_match_args(PyObject *type, const char *names, bool defaults) {
     PyObject *text = PyUnicode_FromString(names);
     if (!text) return -1;
     PyObject *parts = PyUnicode_Split(text, NULL, -1);
@@ -100,8 +82,48 @@ static int add_match_args(PyObject *type, const char *names) {
     PyObject *args = PyList_AsTuple(parts);
     Py_DECREF(parts);
     if (!args) return -1;
+    if (defaults) {
+        /* A Python-created exception has a message but no Blood payload. */
+        for (Py_ssize_t i = 0; i < PyTuple_Size(args); i++) {
+            if (PyObject_SetAttr(type, PyTuple_GetItem(args, i), Py_None) < 0) {
+                Py_DECREF(args);
+                return -1;
+            }
+        }
+    }
     int rc = PyObject_SetAttrString(type, "__match_args__", args);
     Py_DECREF(args);
+    return rc;
+}
+
+static int publish_variant(PyObject *parent, PyObject *type, const char *member) {
+    PyObject *name = PyObject_GetAttrString(parent, "__qualname__");
+    PyObject *qualname = name ? PyUnicode_FromFormat("%U.%s", name, member) : NULL;
+    Py_XDECREF(name);
+    if (!qualname) return -1;
+    int rc = PyObject_SetAttrString(type, "__qualname__", qualname);
+    Py_DECREF(qualname);
+    return rc < 0 ? -1 : PyObject_SetAttrString(parent, member, type);
+}
+
+static int register_error(PyObject *m, const FbException *spec) {
+    PyObject *owner = spec->nested ? Py_NewRef(m) : PyImport_ImportModule("builtins");
+    if (!owner) return -1;
+    PyObject *base = PyObject_GetAttrString(owner, spec->base);
+    Py_DECREF(owner);
+    if (!base) return -1;
+    const char *module = PyModule_GetName(m);
+    PyObject *name = module ? PyUnicode_FromFormat("%s.%s", module, spec->name) : NULL;
+    const char *qualified = name ? PyUnicode_AsUTF8AndSize(name, NULL) : NULL;
+    PyObject *cls = qualified ? PyErr_NewExceptionWithDoc(qualified, spec->doc, base, NULL) : NULL;
+    Py_XDECREF(name);
+    int rc = -1;
+    if (cls && (!spec->fields || add_match_args(cls, spec->fields, true) == 0)) {
+        rc = spec->nested ? publish_variant(base, cls, spec->name)
+                          : PyModule_AddObjectRef(m, spec->name, cls);
+    }
+    Py_XDECREF(cls);
+    Py_DECREF(base);
     return rc;
 }
 
@@ -114,13 +136,7 @@ static PyObject *make_variant(PyObject *module, const FbTypeSpec *spec, PyObject
     PyObject *type = PyType_FromModuleAndSpec(module, spec->spec, bases);
     Py_DECREF(bases);
     if (!type) return NULL;
-    PyObject *name = PyObject_GetAttrString(parent, "__qualname__");
-    PyObject *qualname = name ? PyUnicode_FromFormat("%U.%s", name, spec->name) : NULL;
-    Py_XDECREF(name);
-    if (!qualname || PyObject_SetAttrString(type, "__qualname__", qualname) < 0 ||
-        PyObject_SetAttrString(parent, spec->name, type) < 0)
-        Py_CLEAR(type);
-    Py_XDECREF(qualname);
+    if (publish_variant(parent, type, spec->name) < 0) Py_CLEAR(type);
     return type;
 }
 
@@ -162,7 +178,7 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
             }
         }
         if (spec->parent < 0 && PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
-        if (spec->match_args && add_match_args(type, spec->match_args) < 0) return -1;
+        if (spec->match_args && add_match_args(type, spec->match_args, false) < 0) return -1;
         for (PyMethodDef *method = spec->statics; method && method->ml_name; method++)
             if (add_static(m, type, method) < 0) return -1;
     }

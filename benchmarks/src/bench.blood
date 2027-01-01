@@ -1,6 +1,23 @@
 namespace fibrin_bench
 
 pub fn increment(value: i64) -> i64 { value + 1 }
+
+/// @py(exception="ValueError")
+pub struct InputError { message: str, code: i64 }
+
+pub fn checked(n: i64) -> i64 fails { InputError } {
+    if n < 0 { fail InputError { message: "negative input", code: n } }
+    n
+}
+
+pub fn checked_result(n: i64) -> Result<i64, InputError> { try checked(n) }
+
+/// @py(borrow, nogil)
+pub fn checked_first(values: [i64]) -> i64 fails { InputError } {
+    if values.len == 0 { fail InputError { message: "empty input", code: 0 } }
+    checked(values[0])?
+}
+
 pub fn count(values: Vec<i64>) -> u64 { values.len() }
 pub fn integers(values: Vec<i64>) -> Vec<i64> { values.clone() }
 pub fn dates(values: Vec<std.time.Date>) -> Vec<std.time.Date> { values.clone() }

@@ -114,8 +114,9 @@ def test_default_literals():
             blood_literal(invalid, "u8")
 
 
-def interface(*declarations, explicit=False):
-    return Interface(Module("lab", "lab", "1", ""), explicit).load(list(declarations))
+def interface(*declarations, explicit=False, rich_errors=False):
+    module = Module("lab", "lab", "1", "", rich_errors=rich_errors)
+    return Interface(module, explicit).load(list(declarations))
 
 
 def function(name, sig, doc=""):
@@ -129,6 +130,64 @@ def record(doc=""):
         "doc": doc,
         "member_docs": [{"name": "n", "ty": "i64"}],
     }
+
+
+@pytest.mark.parametrize(
+    "base,member",
+    [
+        ("Exception", "args"),
+        ("TypeError", "__traceback__"),
+        ("LookupError", "add_note"),
+        ("OSError", "filename"),
+        ("ImportError", "name"),
+        ("ValueError", "__match_args__"),
+    ],
+)
+def test_error_fields_cannot_replace_inherited_behavior(base, member):
+    declaration = record(f'@py(exception="{base}")')
+    field = declaration["member_docs"][0]
+    field["name"] = member
+    assert not interface(declaration).exceptions[0].details
+    with pytest.raises(FibrinError, match="reserved"):
+        interface(declaration, rich_errors=True)
+    field["doc"] = '@py(name="detail")'
+    exc = interface(declaration, rich_errors=True).exceptions[0]
+    assert [d.name for d in exc.details] == ["detail"]
+    field["doc"] = "@py(skip)"
+    assert not interface(declaration, rich_errors=True).exceptions[0].details
+
+
+def test_rich_error_conflicts_and_constructor_diagnostics():
+    declaration = record('@py(exception="ValueError")')
+    declaration["member_docs"].append({"name": "m", "ty": "u8", "doc": '@py(name="n")'})
+    with pytest.raises(FibrinError, match="duplicate exception member"):
+        interface(declaration, rich_errors=True)
+    for base in ("ExceptionGroup", "UnicodeDecodeError"):
+        with pytest.raises(FibrinError, match="single error message"):
+            interface(record(f'@py(exception="{base}")'), rich_errors=True)
+        with pytest.raises(FibrinError, match="single error message"):
+            interface(function("f", "() fails { E }", f'@py(error="{base}")'), rich_errors=True)
+
+
+def test_opaque_errors_cannot_swallow_python_exceptions():
+    with pytest.raises(FibrinError, match=r"foreign\.Failure.*propagate py.Error"):
+        interface(function("f", "() fails { foreign.Failure, py.Error }"), rich_errors=True)
+    with pytest.raises(FibrinError, match="std.Show"):
+        interface(
+            function("f", "() fails { foreign.Failure, std.Io }", "@py(show_error)"),
+            rich_errors=True,
+        )
+
+
+def test_recognize_standard_failures_only_when_unambiguous():
+    f = function("f", "() -> Result<i64, NotFound> fails { NotFound, std.Malformed }")
+    module = interface(f, rich_errors=True)
+    assert module.functions[0].failures == ["std.NotFound", "std.Malformed"]
+    assert module.types[module.functions[0].result].failure == "std.NotFound"
+    local = {**record("@py(skip)"), "name": "lab.NotFound"}
+    module = interface(f, local, rich_errors=True)
+    assert module.functions[0].failures == ["NotFound", "std.Malformed"]
+    assert module.types[module.functions[0].result].failure == "NotFound"
 
 
 @pytest.mark.parametrize(

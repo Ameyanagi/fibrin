@@ -148,6 +148,12 @@ fn match_args(m: Module, tag: u64) -> str {
     c_string(std.text.join(names, " "))
 }
 
+priv fn error_fields(details: Vec<ErrorDetail>) -> str {
+    let fields: Vec<str> = []
+    for d in details { fields.push(d.name.clone()) }
+    c_string(std.text.join(fields, " "))
+}
+
 fn module_tables(m: Module, mut out: str) {
     out.push("\nstatic const FbTypeSpec types[] = {\n")
     for i in 0..m.classes.len() {
@@ -165,7 +171,14 @@ fn module_tables(m: Module, mut out: str) {
     }
     out.push("    {0}\n};\nstatic const FbException exceptions[] = {\n")
     for exc in m.exceptions {
-        out.push("    {${c_string(exc.name)}, ${c_string(exc.base)}, ${c_string(exc.doc)}},\n")
+        let name = c_string(exc.name)
+        let fields = if exc.details.is_empty() { "NULL" } else { error_fields(exc.details) }
+        out.push("    {$name, ${c_string(exc.base)}, ${c_string(exc.doc)}, $fields, false},\n")
+        if m.rich_errors {
+            for v in exc.variants {
+                out.push("    {${c_string(v.alias)}, $name, ${c_string(v.doc)}, ${error_fields(v.details)}, true},\n")
+            }
+        }
     }
     out.push("    {0}\n};\nstatic const FbConstant constants[] = {\n")
     let init = "NULL"

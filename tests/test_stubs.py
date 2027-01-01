@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 from fibrin.cli import main
 from fibrin.scaffold import create
@@ -14,6 +15,41 @@ def check_stubs(tmp_path, *files):
         text=True,
     )
     assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_rich_error_stubs(rich, tmp_path):
+    stub = Path(rich.__file__).with_name("fibrin_errors.pyi").read_text()
+    assert all(key not in stub for key in ("secret:", "hidden:", "internal:"))
+    (tmp_path / "fibrin_errors.pyi").write_text(stub)
+    (tmp_path / "use.py").write_text(
+        """\
+from typing import assert_type
+from fibrin_errors import Details, InputError, LookupIssue, count, lookup
+
+try:
+    count(-1)
+except InputError as exc:
+    assert_type(exc.code, int | None)
+    if exc.code is not None:
+        assert_type(exc.code, int)
+
+assert_type(Details("manual").weight, float | None)
+assert_type(Details("manual").more, str | None)
+try:
+    lookup(5)
+except LookupIssue.Expired as expired:
+    assert_type(expired.id, int | None)
+    assert_type(expired.temporary, bool | None)
+except LookupIssue as issue:
+    match issue:
+        case LookupIssue.Index(value):
+            assert_type(value, int | None)
+        case LookupIssue.Range(lo, hi):
+            assert_type(hi, int | None)
+""",
+        encoding="utf-8",
+    )
+    check_stubs(tmp_path, "fibrin_errors.pyi", "use.py")
 
 
 def test_generated_stubs(core_wheel, tmp_path):

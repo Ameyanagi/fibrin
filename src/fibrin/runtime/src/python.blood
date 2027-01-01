@@ -72,6 +72,7 @@ pub extern service Python {
     fn compare(a: u64, b: u64, op: i32) -> i32 = "fb_compare"
     fn capture() -> u64 = "fb_capture"
     fn exception_type(o: u64, kind: [u8]) -> u64 = "fb_exception_type"
+    fn raise_instance(o: u64) = "fb_raise_instance"
     fn restore(o: u64, kind: [u8], message: [u8]) = "fb_restore"
     fn check_signals() -> i32 = "fb_check_signals"
     fn converting_operand(active: bool) = "fb_converting_operand"

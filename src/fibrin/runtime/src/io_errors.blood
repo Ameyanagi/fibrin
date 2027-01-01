@@ -1,0 +1,35 @@
+namespace py
+
+// Python chooses the OSError subclass from the target platform's errno.
+pub fn io_number(kind: std.sys.IoKind) -> Option<i32> {
+    match kind {
+        .NotFound => .Some(std.os.ENOENT),
+        .Denied => .Some(std.os.EACCES),
+        .NotPermitted => .Some(std.os.EPERM),
+        .Exists => .Some(std.os.EEXIST),
+        .NotDir => .Some(std.os.ENOTDIR),
+        .IsDir => .Some(std.os.EISDIR),
+        .Invalid => .Some(std.os.EINVAL),
+        .NotEmpty => .Some(std.os.ENOTEMPTY),
+        .TimedOut => .Some(std.os.ETIMEDOUT),
+        .BrokenPipe => .Some(std.os.EPIPE),
+        .WouldBlock => .Some(std.os.EAGAIN),
+        .UnexpectedEof => .None,
+        .Other { code } => .Some(code),
+    }
+}
+
+pub fn io_error(e: std.sys.IoError) -> Error {
+    let message = e.kind.message()
+    let .Some(code) = io_number(e.kind) else {
+        // An unexpected end of file has no OS error number. A one-argument
+        // OSError keeps the path readable without inventing an errno.
+        if e.path.is_empty() { return os_error(message) }
+        return os_error("$message: ${e.path}")
+    }
+    Error { kind: "OSError", message, payload: .Os(code, e.path.clone()) }
+}
+
+pub fn errno_error(e: std.os.Errno) -> Error {
+    Error { kind: "OSError", message: e.message(), payload: .Os(e.code, "") }
+}

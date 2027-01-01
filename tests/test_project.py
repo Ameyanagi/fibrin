@@ -36,6 +36,7 @@ def test_new_and_init_do_not_replace_sources(tmp_path):
         ('namespace = "py.other"', "reserved"),
         ('namespace = "123"', "namespace"),
         ('explicit = "yes"', "bool"),
+        ('rich-errors = "yes"', "bool"),
         ('toolchain = "latest"', "toolchain"),
         ('include = ["../private/*"]', "project-relative"),
         ("include = [1]", "glob strings"),

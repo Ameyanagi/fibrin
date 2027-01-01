@@ -236,6 +236,7 @@ fn blood_adapter(m: Module) -> str {
             break
         }
     }
+    emit_errors(m, mut out)
     emit_conversions(m, mut out)
     for i in 0..m.functions.len() { emit_adapter(m, m.functions[i], i, mut out) }
     for i in 0..m.classes.len() {

@@ -142,6 +142,8 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
     out.push("    ${assign}fb_export_$index($args);\n")
     if f.nogil { out.push("    fb_attach();\n") }
     out.push("    if (fibrin_last_trap_code()) return 0;\n")
-    if fallible { out.push("    if (error) return fb_kernel_raise(error);\n") }
+    if fallible {
+        out.push("    if (error) { fb_return_loans(); return fb_kernel_raise(error); }\n")
+    }
     out.push("    return fb_keep(${box_scalar(ret)});\n}\n")
 }

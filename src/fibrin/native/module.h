@@ -58,6 +58,8 @@ typedef struct {
     const char *name;
     const char *base;
     const char *doc;
+    const char *fields;
+    bool nested;
 } FbException;
 
 typedef struct {

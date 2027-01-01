@@ -82,10 +82,28 @@ pub struct Class {
 }
 
 @derive(std.Json)
+pub struct ErrorDetail {
+    source: str
+    name: str
+    ty: str
+    optional: bool
+}
+
+@derive(std.Json)
 pub struct ErrorVariant {
     name: str
     args: Vec<str>
     fields: Vec<str>
+    alias: str
+    doc: str
+    details: Vec<ErrorDetail>
+}
+
+@derive(std.Json)
+pub struct FailureShape {
+    symbol: str
+    fields: Vec<str>
+    variants: Vec<HiddenVariant>
 }
 
 @derive(std.Json)
@@ -96,6 +114,7 @@ pub struct ExceptionDef {
     symbol: str
     message: bool
     variants: Vec<ErrorVariant>
+    details: Vec<ErrorDetail>
 }
 
 @derive(std.Json)
@@ -108,6 +127,8 @@ pub struct Module {
     classes: Vec<Class>
     functions: Vec<Function>
     exceptions: Vec<ExceptionDef>
+    rich_errors: bool
+    failure_shapes: Vec<FailureShape>
 }
 
 fn Function.is_getter(f: Function) -> bool { f.kind == "get" || f.kind == "read_field" }
