@@ -53,8 +53,9 @@ pub fn Array.set<T: std.Copy + std.Storable>(mut a: Array<T>, indices: [i64], va
 /// Read without copying the rest of the buffer. Negative indices count
 /// from the end of an axis.
 pub fn Buffer.get_at<T: Element + std.Copy>(b: Buffer, indices: [i64]) -> T needs { Python } fails { Error } {
-    let items = read_items<T>(b, true, indices)?
-    items.pop() catch { _ => fail runtime_error("empty array element") }
+    let storage = read_storage(b, true, indices, Element.dtype<T>())?
+    let .One(item) = Element.unpack<T>(move storage)? else { fail runtime_error("expected single element") }
+    item
 }
 
 pub fn Buffer.set_at<T: Element + std.Copy>(b: Buffer, indices: [i64], value: T) needs { Python } fails { Error } {
@@ -63,7 +64,7 @@ pub fn Buffer.set_at<T: Element + std.Copy>(b: Buffer, indices: [i64], value: T)
 
 /// Copy a numeric buffer, preserving shape and converting to native byte order.
 pub fn Buffer.to_array<T: Element>(b: Buffer) -> Array<T> needs { Python } fails { Error } {
-    let values = read_items<T>(b, false, [])?
+    let values = unpack_vector<T>(read_storage(b, false, [], Element.dtype<T>())?)?
     Array<T> { shape: b.shape()?, values }
 }
 

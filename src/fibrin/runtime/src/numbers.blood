@@ -2,7 +2,7 @@ namespace py
 
 // One checked call per chunk. A fixed scratch array bounds the extra
 // memory used for streaming iterators, even when the iterator has no end.
-priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64, mut [T]| -> i64 from { read }) -> Vec<T> needs { Python } fails { Error } {
+priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64, mut [T]| -> i64 from { read }) -> Elements<T> needs { Python } fails { Error } {
     let it = o.iter()?
     let out = Vec.with_capacity<T>(Python.numeric_capacity(o.id))
     let chunk: [T; 128] = [zero; 128]
@@ -12,7 +12,7 @@ priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64,
         for i in 0..n.to_u64() { out.push(chunk[i]) }
         if n < 128 { break }
     }
-    out
+    .Many(out)
 }
 
 /// Collect a Python iterable with the same checks as scalar conversion.
@@ -32,7 +32,7 @@ pub fn Object.as_numbers<T: Element>(o: Object) -> Vec<T> needs { Python } fails
         "c16" => .Complex(read_numbers<Complex>(o, Complex { real: 0.0, imag: 0.0 }) { it, mut buf => Python.collect_complex(it, mut buf) }?),
         _ => fail type_error("unsupported numeric element type"),
     }
-    Element.unpack<T>(move storage)?
+    unpack_vector<T>(move storage)?
 }
 
 /// Build a preallocated list of Python numbers. Unlike py.bytes, this also

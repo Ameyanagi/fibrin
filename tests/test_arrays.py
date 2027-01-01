@@ -63,6 +63,7 @@ def test_copy_releases_view_before_callback_on_success_and_failure(arrays):
 )
 def test_shapes_dtypes_and_byte_order(arrays, np, symbol, dtype):
     echo = getattr(arrays, "echo_" + symbol)
+    pick = arrays.pick if symbol == "f64" else getattr(arrays, "pick_" + symbol)
     x = np.arange(42).reshape(2, 3, 7).astype(dtype)
     if symbol == "complex":
         x += 1j * x[::-1]
@@ -87,6 +88,12 @@ def test_shapes_dtypes_and_byte_order(arrays, np, symbol, dtype):
         assert out.dtype == np.dtype(dtype)
         assert out.flags.c_contiguous
         assert not np.shares_memory(out, a)
+        index = (-1,) * a.ndim
+        if a.size:
+            np.testing.assert_equal(pick(a, index), a[index].item())
+        else:
+            with pytest.raises(IndexError):
+                pick(a, index)
     if dtype[0] == "f":
         assert np.signbit(echo(x)[0, 0, 3])
 
@@ -94,6 +101,8 @@ def test_shapes_dtypes_and_byte_order(arrays, np, symbol, dtype):
 def test_bools_are_normalized_before_entering_blood(arrays, np):
     x = np.array([0, 3, 2, 255], dtype="u1").view(np.bool_)
     assert arrays.echo_bool(x).tobytes() == bytes([0, 1, 1, 1])
+    assert arrays.pick_bool(x, [1]) is True
+    assert arrays.pick_bool(x, [0]) is False
 
 
 def test_unaligned_buffers_and_endian_writes(arrays, np):

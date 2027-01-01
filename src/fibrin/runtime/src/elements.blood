@@ -1,20 +1,25 @@
 namespace py
 
-// The typed FFI operations move scalar bits without boxing Python numbers.
-// Use a tagged vector for ownership transfer and a slice for borrowed output.
+// A single strided read fills a stack slot. Whole array and iterable reads
+// transfer ownership of a vector. Neither path boxes individual numbers.
+priv enum Elements<T> {
+    One(T)
+    Many(Vec<T>)
+}
+
 priv enum ArrayStorage {
-    I8(Vec<i8>)
-    I16(Vec<i16>)
-    I32(Vec<i32>)
-    I64(Vec<i64>)
-    U8(Vec<u8>)
-    U16(Vec<u16>)
-    U32(Vec<u32>)
-    U64(Vec<u64>)
-    F32(Vec<f32>)
-    F64(Vec<f64>)
-    Bool(Vec<bool>)
-    Complex(Vec<Complex>)
+    I8(Elements<i8>)
+    I16(Elements<i16>)
+    I32(Elements<i32>)
+    I64(Elements<i64>)
+    U8(Elements<u8>)
+    U16(Elements<u16>)
+    U32(Elements<u32>)
+    U64(Elements<u64>)
+    F32(Elements<f32>)
+    F64(Elements<f64>)
+    Bool(Elements<bool>)
+    Complex(Elements<Complex>)
 }
 
 @derive(Copy)
@@ -36,13 +41,13 @@ priv enum ArraySlice {
 /// Scalar types that can be exchanged with numeric Python buffers.
 pub trait Element {
     fn dtype() -> str
-    fn unpack(move storage: ArrayStorage) -> Vec<Self> from {} fails { Error }
+    fn unpack(move storage: ArrayStorage) -> Elements<Self> from {} fails { Error }
     fn lend(data: [Self]) -> ArraySlice from { data }
 }
 
 impl Element for i8 {
     fn dtype() -> str { "i1" }
-    fn unpack(move storage: ArrayStorage) -> Vec<i8> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<i8> fails { Error } {
         let .I8(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -51,7 +56,7 @@ impl Element for i8 {
 
 impl Element for i16 {
     fn dtype() -> str { "i2" }
-    fn unpack(move storage: ArrayStorage) -> Vec<i16> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<i16> fails { Error } {
         let .I16(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -60,7 +65,7 @@ impl Element for i16 {
 
 impl Element for i32 {
     fn dtype() -> str { "i4" }
-    fn unpack(move storage: ArrayStorage) -> Vec<i32> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<i32> fails { Error } {
         let .I32(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -69,7 +74,7 @@ impl Element for i32 {
 
 impl Element for i64 {
     fn dtype() -> str { "i8" }
-    fn unpack(move storage: ArrayStorage) -> Vec<i64> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<i64> fails { Error } {
         let .I64(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -78,7 +83,7 @@ impl Element for i64 {
 
 impl Element for u8 {
     fn dtype() -> str { "u1" }
-    fn unpack(move storage: ArrayStorage) -> Vec<u8> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<u8> fails { Error } {
         let .U8(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -87,7 +92,7 @@ impl Element for u8 {
 
 impl Element for u16 {
     fn dtype() -> str { "u2" }
-    fn unpack(move storage: ArrayStorage) -> Vec<u16> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<u16> fails { Error } {
         let .U16(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -96,7 +101,7 @@ impl Element for u16 {
 
 impl Element for u32 {
     fn dtype() -> str { "u4" }
-    fn unpack(move storage: ArrayStorage) -> Vec<u32> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<u32> fails { Error } {
         let .U32(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -105,7 +110,7 @@ impl Element for u32 {
 
 impl Element for u64 {
     fn dtype() -> str { "u8" }
-    fn unpack(move storage: ArrayStorage) -> Vec<u64> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<u64> fails { Error } {
         let .U64(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -114,7 +119,7 @@ impl Element for u64 {
 
 impl Element for f32 {
     fn dtype() -> str { "f4" }
-    fn unpack(move storage: ArrayStorage) -> Vec<f32> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<f32> fails { Error } {
         let .F32(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -123,7 +128,7 @@ impl Element for f32 {
 
 impl Element for f64 {
     fn dtype() -> str { "f8" }
-    fn unpack(move storage: ArrayStorage) -> Vec<f64> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<f64> fails { Error } {
         let .F64(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -132,7 +137,7 @@ impl Element for f64 {
 
 impl Element for bool {
     fn dtype() -> str { "b1" }
-    fn unpack(move storage: ArrayStorage) -> Vec<bool> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<bool> fails { Error } {
         let .Bool(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
@@ -141,23 +146,30 @@ impl Element for bool {
 
 impl Element for Complex {
     fn dtype() -> str { "c16" }
-    fn unpack(move storage: ArrayStorage) -> Vec<Complex> fails { Error } {
+    fn unpack(move storage: ArrayStorage) -> Elements<Complex> fails { Error } {
         let .Complex(items) = move storage else { fail runtime_error("inconsistent array element type") }
         items
     }
     fn lend(data: [Complex]) -> ArraySlice { .Complex(data) }
 }
 
-priv fn transfer<T: std.Copy + std.Storable>(count: u64, move zero: T, fill: |mut [T]| -> i32 from { fill }) -> Vec<T> needs { Python } fails { Error } {
-    let out = Vec.filled<T>(count, move zero)
-    check(fill(mut out))?
-    out
+priv fn transfer<T: std.Copy + std.Storable>(count: Option<u64>, zero: T, fill: |mut [T]| -> i32 from { fill }) -> Elements<T> needs { Python } fails { Error } {
+    if count is .Some(n) {
+        let out = Vec.filled<T>(n, zero)
+        check(fill(mut out))?
+        return .Many(out)
+    }
+    let item: [T; 1] = [zero; 1]
+    check(fill(mut item))?
+    .One(item[0])
 }
 
 priv fn read_storage(b: Buffer, one: bool, indices: [i64], dtype: str) -> ArrayStorage needs { Python } fails { Error } {
-    let size = Python.array_size(b.view_id, dtype)
-    if size < 0 { fail capture() }
-    let n = if one { 1u64 } else { size.to_u64() }
+    let n: Option<u64> = if one { .None } else {
+        let size = Python.array_size(b.view_id, dtype)
+        if size < 0 { fail capture() }
+        .Some(size.to_u64())
+    }
     let id = b.view_id
     match dtype {
         "i1" => .I8(transfer<i8>(n, 0) { mut out => Python.array_read_i8(id, one, indices, mut out) }?),
@@ -176,8 +188,9 @@ priv fn read_storage(b: Buffer, one: bool, indices: [i64], dtype: str) -> ArrayS
     }
 }
 
-priv fn read_items<T: Element>(b: Buffer, one: bool, indices: [i64]) -> Vec<T> needs { Python } fails { Error } {
-    Element.unpack<T>(read_storage(b, one, indices, Element.dtype<T>())?)?
+priv fn unpack_vector<T: Element>(move storage: ArrayStorage) -> Vec<T> fails { Error } {
+    let .Many(items) = Element.unpack<T>(move storage)? else { fail runtime_error("expected numeric vector") }
+    items
 }
 
 priv fn write_items<T: Element>(b: Buffer, one: bool, indices: [i64], data: [T]) needs { Python } fails { Error } {

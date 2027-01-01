@@ -23,6 +23,18 @@ pub fn pick(a: py.Buffer, indices: Vec<i64>) -> f64 needs { py.Python } fails { 
     a.get_at<f64>(indices)?
 }
 
+pub fn pick_i8(a: py.Buffer, indices: Vec<i64>) -> i8 needs { py.Python } fails { py.Error } { a.get_at<i8>(indices)? }
+pub fn pick_i16(a: py.Buffer, indices: Vec<i64>) -> i16 needs { py.Python } fails { py.Error } { a.get_at<i16>(indices)? }
+pub fn pick_i32(a: py.Buffer, indices: Vec<i64>) -> i32 needs { py.Python } fails { py.Error } { a.get_at<i32>(indices)? }
+pub fn pick_i64(a: py.Buffer, indices: Vec<i64>) -> i64 needs { py.Python } fails { py.Error } { a.get_at<i64>(indices)? }
+pub fn pick_u8(a: py.Buffer, indices: Vec<i64>) -> u8 needs { py.Python } fails { py.Error } { a.get_at<u8>(indices)? }
+pub fn pick_u16(a: py.Buffer, indices: Vec<i64>) -> u16 needs { py.Python } fails { py.Error } { a.get_at<u16>(indices)? }
+pub fn pick_u32(a: py.Buffer, indices: Vec<i64>) -> u32 needs { py.Python } fails { py.Error } { a.get_at<u32>(indices)? }
+pub fn pick_u64(a: py.Buffer, indices: Vec<i64>) -> u64 needs { py.Python } fails { py.Error } { a.get_at<u64>(indices)? }
+pub fn pick_f32(a: py.Buffer, indices: Vec<i64>) -> f32 needs { py.Python } fails { py.Error } { a.get_at<f32>(indices)? }
+pub fn pick_bool(a: py.Buffer, indices: Vec<i64>) -> bool needs { py.Python } fails { py.Error } { a.get_at<bool>(indices)? }
+pub fn pick_complex(a: py.Buffer, indices: Vec<i64>) -> py.Complex needs { py.Python } fails { py.Error } { a.get_at<py.Complex>(indices)? }
+
 pub fn put(a: py.Buffer, indices: Vec<i64>, value: f64) needs { py.Python } fails { py.Error } {
     a.set_at(indices, value)?
 }
