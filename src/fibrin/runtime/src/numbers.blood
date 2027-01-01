@@ -2,12 +2,12 @@ namespace py
 
 // One checked call per chunk. A fixed scratch array bounds the extra
 // memory used for streaming iterators, even when the iterator has no end.
-priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64, mut [T]| -> i64 from { read }) -> Elements<T> needs { Python } fails { Error } {
-    let it = o.iter()?
+priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64, u64, mut [T]| -> i64 from { read }) -> Elements<T> needs { Python } fails { Error } {
+    let source = checked(Python.numeric_source(o.id))?
     let out = Vec.with_capacity<T>(Python.numeric_capacity(o.id))
     let chunk: [T; 128] = [zero; 128]
     loop {
-        let n = read(it.id, mut chunk)
+        let n = read(source.id, out.len(), mut chunk)
         if n < 0 { fail capture() }
         for i in 0..n.to_u64() { out.push(chunk[i]) }
         if n < 128 { break }
@@ -18,18 +18,18 @@ priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64,
 /// Collect a Python iterable with the same checks as scalar conversion.
 pub fn Object.as_numbers<T: Element>(o: Object) -> Vec<T> needs { Python } fails { Error } {
     let storage: ArrayStorage = match Element.dtype<T>() {
-        "i1" => .I8(read_numbers<i8>(o, 0) { it, mut buf => Python.collect_i8(it, mut buf) }?),
-        "i2" => .I16(read_numbers<i16>(o, 0) { it, mut buf => Python.collect_i16(it, mut buf) }?),
-        "i4" => .I32(read_numbers<i32>(o, 0) { it, mut buf => Python.collect_i32(it, mut buf) }?),
-        "i8" => .I64(read_numbers<i64>(o, 0) { it, mut buf => Python.collect_i64(it, mut buf) }?),
-        "u1" => .U8(read_numbers<u8>(o, 0) { it, mut buf => Python.collect_u8(it, mut buf) }?),
-        "u2" => .U16(read_numbers<u16>(o, 0) { it, mut buf => Python.collect_u16(it, mut buf) }?),
-        "u4" => .U32(read_numbers<u32>(o, 0) { it, mut buf => Python.collect_u32(it, mut buf) }?),
-        "u8" => .U64(read_numbers<u64>(o, 0) { it, mut buf => Python.collect_u64(it, mut buf) }?),
-        "f4" => .F32(read_numbers<f32>(o, 0.0) { it, mut buf => Python.collect_f32(it, mut buf) }?),
-        "f8" => .F64(read_numbers<f64>(o, 0.0) { it, mut buf => Python.collect_f64(it, mut buf) }?),
-        "b1" => .Bool(read_numbers<bool>(o, false) { it, mut buf => Python.collect_bool(it, mut buf) }?),
-        "c16" => .Complex(read_numbers<Complex>(o, Complex { real: 0.0, imag: 0.0 }) { it, mut buf => Python.collect_complex(it, mut buf) }?),
+        "i1" => .I8(read_numbers<i8>(o, 0) { src, start, mut buf => Python.collect_i8(src, start, mut buf) }?),
+        "i2" => .I16(read_numbers<i16>(o, 0) { src, start, mut buf => Python.collect_i16(src, start, mut buf) }?),
+        "i4" => .I32(read_numbers<i32>(o, 0) { src, start, mut buf => Python.collect_i32(src, start, mut buf) }?),
+        "i8" => .I64(read_numbers<i64>(o, 0) { src, start, mut buf => Python.collect_i64(src, start, mut buf) }?),
+        "u1" => .U8(read_numbers<u8>(o, 0) { src, start, mut buf => Python.collect_u8(src, start, mut buf) }?),
+        "u2" => .U16(read_numbers<u16>(o, 0) { src, start, mut buf => Python.collect_u16(src, start, mut buf) }?),
+        "u4" => .U32(read_numbers<u32>(o, 0) { src, start, mut buf => Python.collect_u32(src, start, mut buf) }?),
+        "u8" => .U64(read_numbers<u64>(o, 0) { src, start, mut buf => Python.collect_u64(src, start, mut buf) }?),
+        "f4" => .F32(read_numbers<f32>(o, 0.0) { src, start, mut buf => Python.collect_f32(src, start, mut buf) }?),
+        "f8" => .F64(read_numbers<f64>(o, 0.0) { src, start, mut buf => Python.collect_f64(src, start, mut buf) }?),
+        "b1" => .Bool(read_numbers<bool>(o, false) { src, start, mut buf => Python.collect_bool(src, start, mut buf) }?),
+        "c16" => .Complex(read_numbers<Complex>(o, Complex { real: 0.0, imag: 0.0 }) { src, start, mut buf => Python.collect_complex(src, start, mut buf) }?),
         _ => fail type_error("unsupported numeric element type"),
     }
     unpack_vector<T>(move storage)?

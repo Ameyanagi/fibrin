@@ -13,6 +13,35 @@ def test_numeric_iterables(core, size):
     assert core.signed_numbers(range(size)) == data
 
 
+@pytest.mark.parametrize("sequence", [tuple, list])
+def test_numeric_subclasses_keep_their_iterator(core, sequence):
+    class Values(sequence):
+        def __iter__(self):
+            yield 42
+            yield from range(129)
+
+        def __len__(self):
+            raise AssertionError("length must not be requested")
+
+    assert core.signed_numbers(Values([1, 2, 3])) == [42, *range(129)]
+
+
+@pytest.mark.parametrize("offset", [0, 126, 127, 128, 255])
+def test_numeric_list_resize_at_chunk_boundary(core, offset):
+    calls = []
+
+    class Item:
+        def __index__(self):
+            calls.append(offset)
+            values[offset:] = [0, 29, 31]
+            assert core.signed_numbers((7, 11)) == [7, 11]
+            return 23
+
+    values = [*range(offset), Item(), 0]
+    assert core.signed_numbers(values) == [*range(offset), 23, 29, 31]
+    assert calls == [offset]
+
+
 def test_numeric_protocols_and_limits(core):
     class Item:
         def __index__(self):

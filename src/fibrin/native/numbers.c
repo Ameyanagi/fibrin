@@ -56,13 +56,15 @@ static int read_complex(PyObject *o, FbComplex *out) {
     }
     /* Convert once. Reading both parts of a user-defined __complex__
      * separately could call it twice and mix different values. */
-    PyObject *value = PyComplex_CheckExact(o)
-                          ? Py_NewRef(o)
-                          : PyObject_CallFunctionObjArgs((PyObject *)&PyComplex_Type, o, NULL);
-    if (!value) return -1;
-    out->real = PyComplex_RealAsDouble(value);
-    out->imag = PyComplex_ImagAsDouble(value);
-    Py_DECREF(value);
+    PyObject *converted = NULL;
+    if (!PyComplex_CheckExact(o)) {
+        converted = PyObject_CallFunctionObjArgs((PyObject *)&PyComplex_Type, o, NULL);
+        if (!converted) return -1;
+        o = converted;
+    }
+    out->real = PyComplex_RealAsDouble(o);
+    out->imag = PyComplex_ImagAsDouble(o);
+    Py_XDECREF(converted);
     return PyErr_Occurred() ? -1 : 0;
 }
 
@@ -142,6 +144,21 @@ int fb_number(size_t arg, const char *dtype, FbNumber *out) {
     return -1;
 }
 
+/* Tuples keep their elements alive. Borrow from a list only while the
+ * GIL protects it. Subclasses always retain their own iteration behavior. */
+static bool numeric_sequence(PyObject *o) {
+#if !defined(Py_GIL_DISABLED) && !defined(Py_TARGET_ABI3T)
+    if (PyList_CheckExact(o)) return true;
+#endif
+    return PyTuple_CheckExact(o);
+}
+
+FbRef fb_numeric_source(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    if (!o) return 0;
+    return numeric_sequence(o) ? ref : fb_keep(PyObject_GetIter(o));
+}
+
 /* Only reserve from known builtins. Do not invoke user length hints or
  * trust that even a builtin list stays the same size during conversion. */
 uint64_t fb_numeric_capacity(FbRef ref) {
@@ -169,12 +186,34 @@ FB_SCALAR(i64, int64_t, PyLong_FromLongLong)
 FB_SCALAR(u64, uint64_t, PyLong_FromUnsignedLongLong)
 FB_SCALAR(f64, double, PyFloat_FromDouble)
 
-/* Consume at most one chunk and release each input before advancing.
- * Neither side of this loop allocates an entry per element in FbFrame. */
-#define FB_NUMBERS(name, type, make)                                                               \
-    int64_t fb_read_##name(FbRef ref, type *out, size_t count) {                                   \
+/* No per-element frame entries. Exact numeric inputs cannot invoke Python.
+ * A conversion hook, or its destructor, can resize the list. Retain that
+ * item during conversion and read the new length before advancing. */
+#define FB_NUMBERS(name, type, make, exact)                                                        \
+    int64_t fb_read_##name(FbRef ref, uint64_t start, type *out, size_t count) {                   \
         PyObject *it = fb_lookup(ref);                                                             \
         if (!it) return -1;                                                                        \
+        if (numeric_sequence(it)) {                                                                \
+            bool list = PyList_CheckExact(it);                                                     \
+            Py_ssize_t n = PyObject_Length(it);                                                    \
+            if (n < 0) return -1;                                                                  \
+            size_t i = 0;                                                                          \
+            for (; i < count && start < (uint64_t)n; i++, start++) {                               \
+                PyObject *item = list ? PyList_GetItem(it, (Py_ssize_t)start)                      \
+                                      : PyTuple_GetItem(it, (Py_ssize_t)start);                    \
+                if (!item) return -1;                                                              \
+                if (list && !exact(item)) {                                                        \
+                    Py_INCREF(item);                                                               \
+                    int status = read_##name(item, out + i);                                       \
+                    Py_DECREF(item);                                                               \
+                    if (status < 0) return -1;                                                     \
+                    n = PyList_Size(it);                                                           \
+                } else if (read_##name(item, out + i) < 0) {                                       \
+                    return -1;                                                                     \
+                }                                                                                  \
+            }                                                                                      \
+            return (int64_t)i;                                                                     \
+        }                                                                                          \
         if (!PyIter_Check(it)) {                                                                   \
             PyErr_SetString(PyExc_TypeError, "expected an iterator");                              \
             return -1;                                                                             \
@@ -205,15 +244,15 @@ FB_SCALAR(f64, double, PyFloat_FromDouble)
         return fb_keep(list);                                                                      \
     }
 
-FB_NUMBERS(i8, int8_t, PyLong_FromLong)
-FB_NUMBERS(i16, int16_t, PyLong_FromLong)
-FB_NUMBERS(i32, int32_t, PyLong_FromLong)
-FB_NUMBERS(i64, int64_t, PyLong_FromLongLong)
-FB_NUMBERS(u8, uint8_t, PyLong_FromUnsignedLong)
-FB_NUMBERS(u16, uint16_t, PyLong_FromUnsignedLong)
-FB_NUMBERS(u32, uint32_t, PyLong_FromUnsignedLong)
-FB_NUMBERS(u64, uint64_t, PyLong_FromUnsignedLongLong)
-FB_NUMBERS(f32, float, PyFloat_FromDouble)
-FB_NUMBERS(f64, double, PyFloat_FromDouble)
-FB_NUMBERS(bool, bool, PyBool_FromLong)
-FB_NUMBERS(complex, FbComplex, make_complex)
+FB_NUMBERS(i8, int8_t, PyLong_FromLong, PyLong_CheckExact)
+FB_NUMBERS(i16, int16_t, PyLong_FromLong, PyLong_CheckExact)
+FB_NUMBERS(i32, int32_t, PyLong_FromLong, PyLong_CheckExact)
+FB_NUMBERS(i64, int64_t, PyLong_FromLongLong, PyLong_CheckExact)
+FB_NUMBERS(u8, uint8_t, PyLong_FromUnsignedLong, PyLong_CheckExact)
+FB_NUMBERS(u16, uint16_t, PyLong_FromUnsignedLong, PyLong_CheckExact)
+FB_NUMBERS(u32, uint32_t, PyLong_FromUnsignedLong, PyLong_CheckExact)
+FB_NUMBERS(u64, uint64_t, PyLong_FromUnsignedLongLong, PyLong_CheckExact)
+FB_NUMBERS(f32, float, PyFloat_FromDouble, PyFloat_CheckExact)
+FB_NUMBERS(f64, double, PyFloat_FromDouble, PyFloat_CheckExact)
+FB_NUMBERS(bool, bool, PyBool_FromLong, PyBool_Check)
+FB_NUMBERS(complex, FbComplex, make_complex, PyComplex_CheckExact)
