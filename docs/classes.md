@@ -100,6 +100,8 @@ Every native instance supports weak references. Add `@py(dict)` to allow arbitra
 
 Read methods can overlap, including callbacks that reenter Python. A method sees the receiver as it was when the borrow began. Fibrin shares immutable storage for receivers and direct read-only arguments containing strings and collections. Looking up one element or passing a large instance to a function that reads its length takes no additional copy of the collection. A `move` argument, a class inside a converted container or an instance returned to Python needs its own value. Returning a whole list still converts all its elements.
 
+An automatically generated field setter converts the new value before taking the write lock. For example, assigning `samples.values = []` to a vector field discards the old vector without copying its elements. The new snapshot preserves the remaining fields, including private and skipped fields. A failed conversion leaves the field unchanged.
+
 A `mut` call takes an exclusive borrow and works on a copy. It commits the new value on success and on a declared failure. A conflicting borrow raises `RuntimeError` immediately. Readers that already have a snapshot can finish on the old value. Use a Python lock to serialize competing writers.
 
 A checked trap, such as an out-of-bounds index, leaves the previous value in place. Fibrin releases the Python references and borrow guards. Blood 0.0.28 can skip cleanup of live Blood values on a native trap, including the receiver snapshot. For recoverable errors, validate inputs and use `fails` or `Result`. For example, check an index before indexing a vector.

@@ -141,6 +141,31 @@ def test_nested_references(core):
     assert registry.cell.value is b
 
 
+def test_replacing_a_field_preserves_hidden_members_and_roots(core):
+    owner, old, new = Token(), Token(), Token()
+    owner_ref, old_ref, new_ref = map(weakref.ref, (owner, old, new))
+    samples = core.Samples(owner, "hidden", core.Cell(old))
+    del owner, old
+    samples.values = range(20_000)
+    assert not hasattr(samples, "label") and not hasattr(samples, "owner")
+    assert samples.metadata() == (owner_ref(), "hidden")
+    assert samples.next.value is old_ref()
+    with pytest.raises(OverflowError):
+        samples.values = [0, 2**100]
+    assert samples.values == list(range(20_000))
+    samples.next = core.Cell(new)
+    del new
+    gc.collect()
+    assert old_ref() is None and samples.next.value is new_ref()
+    samples.values = []
+    assert samples.values == []
+    assert samples.metadata() == (owner_ref(), "hidden")
+    assert owner_ref() and new_ref()
+    del samples
+    gc.collect()
+    assert owner_ref() is new_ref() is None
+
+
 def test_cycle_collection(core):
     class Child(core.Cell):
         pass

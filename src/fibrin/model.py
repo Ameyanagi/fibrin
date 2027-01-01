@@ -594,6 +594,8 @@ class Interface:
         unit = self.resolve("()", write=True)
         for part in item.get("member_docs", []):
             field_name = part["name"]
+            # A field assignment must preserve even the unexported members.
+            cls.members.append(field_name)
             if re.search(r"\bpy\.Buffer\b", part["ty"]):
                 raise FibrinError(
                     f"{field_name}: py.Buffer only lives for one call. "
@@ -621,12 +623,11 @@ class Interface:
                 )
             )
             if not readonly:
-                arg = Param("value", field_type, "normal", "", "", "")
+                arg = Param("value", field_type, "normal", "move", "", "")
                 self.add_property(
                     Function(descriptor, name, "write_field", [arg], unit, owner, "mut")
                 )
             constructor.append(RawParam(name, part["ty"]))
-            cls.members.append(field_name)
         if complete and not any(
             f.owner == owner and f.kind == "constructor" for f in self.mod.functions
         ):

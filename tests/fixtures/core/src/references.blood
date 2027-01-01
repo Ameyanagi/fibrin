@@ -41,6 +41,21 @@ pub fn Registry.clear(mut registry: Registry) {
     registry.entries = Map.new()
 }
 
+pub struct Samples {
+    priv owner: py.Object
+    /// @py(skip)
+    label: str
+    /// @py(name="values")
+    data: Vec<i64>
+    next: Cell
+}
+
+pub fn Samples.new(owner: py.Object, label: str, next: Cell) -> Samples {
+    Samples { owner, label: label.clone(), data: [], next: next.clone() }
+}
+
+pub fn Samples.metadata(s: Samples) -> (py.Object, str) { (s.owner, s.label.clone()) }
+
 pub struct History { priv items: Vec<py.Object> }
 
 pub fn History.new(items: Vec<py.Object>) -> History { History { items: items.clone() } }
