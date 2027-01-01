@@ -241,11 +241,6 @@ def link(
     verbose: bool,
     embed: bool = False,
 ) -> None:
-    files = ["frame.c", "objects.c", "numbers.c", "buffer.c", "array.c", "classes.c"]
-    if embed:
-        files.append("embed.c")
-    else:
-        files += ["module.c", "call.c"]
     command = [
         *cc_command(),
         "-std=c11",
@@ -259,8 +254,8 @@ def link(
         "-I" + str(NATIVE),
         *shlex.split(os.environ.get("CPPFLAGS", "")),
         *shlex.split(os.environ.get("CFLAGS", "")),
-        *(str(NATIVE / f) for f in files),
-        *([] if embed else ["module.c"]),
+        *(["-DFIBRIN_EMBED=1"] if embed else []),
+        str(NATIVE / "fibrin.c"),
         "fibrin.a",
         *flags,
         *shlex.split(os.environ.get("LDFLAGS", "")),

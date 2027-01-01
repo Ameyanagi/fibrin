@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
     }
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text("$dir/bindings.blood", blood_adapter(spec))?
-    std.sys.write_text("$dir/module.c", native_adapter(spec))?
+    std.sys.write_text("$dir/fibrin_extension.c", native_adapter(spec))?
     std.sys.write_text("$dir/interface.pyi", stub(spec))?
     0
 }

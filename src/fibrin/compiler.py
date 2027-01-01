@@ -25,6 +25,22 @@ RUNTIME = ROOT / "runtime"
 GENERATOR = ROOT / "generator"
 
 
+def _symbol_batches(names: list[str]) -> Iterator[list[str]]:
+    """Amortize compiler startup while keeping argv small on Linux and macOS."""
+    batch: list[str] = []
+    size = 0
+    for name in names:
+        cost = len(os.fsencode(name)) + 1
+        if batch and size + cost > 32768:
+            yield batch
+            batch = []
+            size = 0
+        batch.append(name)
+        size += cost
+    if batch:
+        yield batch
+
+
 def generator(verbose: bool = False) -> Path:
     """Cache only Fibrin's generator, never executables provided by a project."""
     compiler = blood_executable()
@@ -151,35 +167,38 @@ class Build:
 
     def interface(self) -> Module:
         p = self.project
-        report = json.loads(
+        base = self.work / "package" / self.layout.workspace
+        user = (self.source / "user").relative_to(base).as_posix()
+        # Build the typed index once. Without it each reflection query has to
+        # recheck the entire staged package. Check the generated code separately.
+        self.blood("check", quiet=True)
+        outline = json.loads(
             self.blood(
                 "--json",
                 "map",
                 p.namespace + ".*",
-                "--sig",
                 "--outline",
-                "--limit",
-                "100000",
+                "--all",
+                "--in",
+                user,
                 quiet=True,
             )
         )
-        if report.get("skipped"):
+        if not isinstance(outline, list):
             raise FibrinError("the Blood compiler truncated the public interface")
-        base = self.work / "package" / self.layout.workspace
-        user = (self.source / "user").relative_to(base).as_posix() + "/"
         externs = frozenset(
             entry["name"].removeprefix(p.namespace + ".")
-            for entry in report["outline"]
-            if entry["file"].startswith(user)
+            for entry in outline
+            if entry["file"].startswith(user + "/")
             and entry["kind"] == "service"
             and "extern service " in entry.get("sig", "")
         )
         entries = {
             entry["name"]: entry
-            for entry in report["outline"]
+            for entry in outline
             if entry["kind"] in ("struct", "enum", "fn", "const")
-            and (entry.get("visibility") == "pub" or entry["kind"] in ("struct", "enum"))
-            and entry["file"].startswith(user)
+            and (entry["sig"].startswith("pub ") or entry["kind"] in ("struct", "enum"))
+            and entry["file"].startswith(user + "/")
             and entry["name"].startswith(p.namespace + ".")
             and entry["name"] != p.namespace + ".main"
         }
@@ -196,16 +215,19 @@ class Build:
                     names.append(name)
         names.sort()
         items = []
-        for i in range(0, len(names), 64):
-            batch = names[i : i + 64]
+        for batch in _symbol_batches(names):
+            expected = set(batch)
             doc = json.loads(self.blood("--json", "show", "--sig", "--docs", *batch, quiet=True))
             for item in doc.get("items", [doc]):
-                if item.get("name") not in batch:
+                if item.get("name") not in expected:
                     raise FibrinError("could not reflect the requested Blood declaration")
+                expected.remove(item["name"])
                 entry = entries[item["name"]]
                 item["kind"] = entry["kind"]
-                item["private"] = entry["visibility"] != "pub"
+                item["private"] = not item["sig"].startswith("pub ")
                 items.append(item)
+            if expected:
+                raise FibrinError(f"the Blood compiler omitted {min(expected)} from the interface")
         spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
         return Interface(spec, p.explicit, host=p.manifest is not None, externs=externs).load(items)
 
