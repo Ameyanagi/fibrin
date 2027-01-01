@@ -1,6 +1,7 @@
 """Exercise real CPython threads and Python 3.14's public interpreter API."""
 
 import gc
+import importlib.util
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -120,6 +121,21 @@ for _ in range(100):
                 list(pool.map(exercise, enumerate(children)))
             for index, child in enumerate(children):
                 child.exec(f"assert m.Cell.marker == {index} and c.value == 100 + {index}")
+
+            # Use the same extension image inside and outside the callback.
+            # The default fixture targets 3.11 and cannot opt into isolated
+            # interpreters, so load this build in the parent as well.
+            spec = importlib.util.spec_from_file_location("fibrin_probe", artifact.extension)
+            parent = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(parent)
+
+            def run(value):
+                children[0].exec(
+                    f"assert m.dispatch(lambda x: m.add(x, 2), {value}) == {value + 2}"
+                )
+                return parent.add(value, 1)
+
+            assert parent.dispatch(run, 3) == 4
         finally:
             for child in children:
                 child.close()

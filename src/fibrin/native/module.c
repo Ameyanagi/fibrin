@@ -128,6 +128,8 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
     FbState *state = PyModule_GetState(m);
     if (!state) return -1;
     if (state->types) return 0;
+    state->greenlet_name = PyUnicode_InternFromString("greenlet._greenlet");
+    if (!state->greenlet_name) return -1;
     state->types = PyMem_Calloc(module->type_count + 1, sizeof(FbType));
     if (!state->types) {
         PyErr_NoMemory();
@@ -186,17 +188,21 @@ int fb_module_traverse(PyObject *module, visitproc visit, void *arg) {
 #else
     FbState *state = PyModule_GetState(module);
 #endif
-    if (state)
+    if (state) {
+        Py_VISIT(state->greenlet_name);
         for (size_t i = 0; i < state->count; i++)
             Py_VISIT(state->types[i].type);
+    }
     return 0;
 }
 
 int fb_module_clear(PyObject *module) {
     FbState *state = PyModule_GetState(module);
-    if (state)
+    if (state) {
+        Py_CLEAR(state->greenlet_name);
         for (size_t i = 0; i < state->count; i++)
             Py_CLEAR(state->types[i].type);
+    }
     return 0;
 }
 

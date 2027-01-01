@@ -3,9 +3,10 @@
 /* Caller owns *rest and *extras. All other slots borrow from args and kwargs.
  * Bind the full Python signature, including positional-only names captured by
  * **kwargs, before any user-supplied converter is allowed to run. */
-static int bind(const FbCall *call, PyObject *args, PyObject *kwargs, PyObject **out,
-                PyObject **rest, PyObject **extras) {
-    Py_ssize_t total = args ? PyTuple_Size(args) : 0;
+static int bind(const FbCall *call, PyObject *args, PyObject *kwargs, PyObject *const *stack,
+                Py_ssize_t total, PyObject *names, PyObject **out, PyObject **rest,
+                PyObject **extras) {
+    if (args) total = PyTuple_Size(args);
     if (total < 0) return -1;
     Py_ssize_t pos = 0;
     for (size_t i = 0; i < call->count; i++) {
@@ -13,11 +14,18 @@ static int bind(const FbCall *call, PyObject *args, PyObject *kwargs, PyObject *
         switch (p->kind) {
         case FB_NORMAL:
         case FB_POS_ONLY:
-            if (pos < total) out[i] = PyTuple_GetItem(args, pos++);
+            if (pos < total) {
+                out[i] = args ? PyTuple_GetItem(args, pos) : stack[pos];
+                pos++;
+            }
             break;
         case FB_VARARGS:
-            *rest = args ? PyTuple_GetSlice(args, pos, total) : PyTuple_New(0);
+            *rest = args ? PyTuple_GetSlice(args, pos, total) : PyTuple_New(total - pos);
             if (!*rest) return -1;
+            if (!args) {
+                for (Py_ssize_t j = pos; j < total; j++)
+                    if (PyTuple_SetItem(*rest, j - pos, Py_NewRef(stack[j])) < 0) return -1;
+            }
             out[i] = *rest;
             pos = total;
             break;
@@ -37,7 +45,13 @@ static int bind(const FbCall *call, PyObject *args, PyObject *kwargs, PyObject *
     }
     PyObject *key, *value;
     Py_ssize_t cursor = 0;
-    while (kwargs && PyDict_Next(kwargs, &cursor, &key, &value)) {
+    Py_ssize_t named = names ? PyTuple_Size(names) : 0;
+    if (named < 0) return -1;
+    while (kwargs ? PyDict_Next(kwargs, &cursor, &key, &value) : cursor < named) {
+        if (!kwargs) {
+            key = PyTuple_GetItem(names, cursor);
+            value = stack[total + cursor++];
+        }
         if (!PyUnicode_Check(key)) {
             PyErr_SetString(PyExc_TypeError, "keywords must be strings");
             return -1;
@@ -78,8 +92,27 @@ static int bind(const FbCall *call, PyObject *args, PyObject *kwargs, PyObject *
     return 0;
 }
 
-PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObject *requested_type,
-                    PyObject *args, PyObject *kwargs) {
+static PyObject *execute(const FbCall *call, PyObject *module, PyObject *self, PyObject *requested,
+                         PyObject *const *values, size_t count) {
+    FbFrame frame;
+    if (fb_begin(&frame, module, PyModule_GetState(module)) < 0) return NULL;
+    frame.args = values;
+    frame.nargs = count;
+    frame.receiver = self;
+    frame.requested_type = requested;
+    PyObject *result = fb_finish(&frame, call->entry());
+    /* Errors raised by the implementation must not become NotImplemented. */
+    if (!result && frame.converting_operand &&
+        (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_OverflowError))) {
+        PyErr_Clear();
+        result = Py_NewRef(Py_NotImplemented);
+    }
+    return result;
+}
+
+static PyObject *invoke(const FbCall *call, PyObject *module, PyObject *self,
+                        PyObject *requested_type, PyObject *args, PyObject *kwargs,
+                        PyObject *const *stack, Py_ssize_t argc, PyObject *names) {
     if (!module) return NULL;
     if (Py_EnterRecursiveCall(" while calling Blood")) return NULL;
     PyObject *local[16] = {0}, *rest = NULL, *extras = NULL, *result = NULL;
@@ -95,28 +128,42 @@ PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObje
             goto done;
         }
     }
-    if (bind(call, args, keywords, bound, &rest, &extras) < 0) goto done;
-    FbFrame frame;
-    fb_begin(&frame, module);
-    frame.args = bound;
-    frame.nargs = call->count;
-    frame.state = PyModule_GetState(module);
-    frame.receiver = self;
-    frame.requested_type = requested_type;
-    result = fb_finish(&frame, call->entry());
-    /* Python tries the reflected operation when argument extraction failed.
-     * Preserve any exception raised after the actual method began. */
-    if (!result && frame.converting_operand &&
-        (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_OverflowError))) {
-        PyErr_Clear();
-        result = Py_NewRef(Py_NotImplemented);
-    }
+    if (bind(call, args, keywords, stack, argc, names, bound, &rest, &extras) < 0) goto done;
+    result = execute(call, module, self, requested_type, bound, call->count);
 done:
     if (bound != local) PyMem_Free(bound);
     Py_XDECREF(rest);
     Py_XDECREF(extras);
     Py_XDECREF(keywords);
     Py_LeaveRecursiveCall();
+    return result;
+}
+
+PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObject *requested_type,
+                    PyObject *args, PyObject *kwargs) {
+    return invoke(call, module, self, requested_type, args, kwargs, NULL, 0, NULL);
+}
+
+/* CPython owns the argument vector until return. Pass ordinary positional
+ * calls directly to the adapter without building a tuple, dict or bound array. */
+PyObject *fb_fast(const FbCall *call, PyObject *module, PyObject *self, PyObject *const *args,
+                  Py_ssize_t argc, PyObject *names) {
+    if (!module) return NULL;
+    if (!names && (size_t)argc >= call->direct_min && (size_t)argc <= call->count) {
+        if (Py_EnterRecursiveCall(" while calling Blood")) return NULL;
+        PyObject *result = execute(call, module, self, NULL, args, (size_t)argc);
+        Py_LeaveRecursiveCall();
+        return result;
+    }
+    return invoke(call, module, self, NULL, NULL, NULL, args, argc, names);
+}
+
+PyObject *fb_fast_method(const FbCall *call, FbDefinition *def, PyTypeObject *type, PyObject *self,
+                         PyObject *const *args, Py_ssize_t argc, PyObject *names) {
+    PyObject *module = fb_owner(type, def);
+    if (!module) return NULL;
+    PyObject *result = fb_fast(call, module, self, args, argc, names);
+    Py_DECREF(module);
     return result;
 }
 
@@ -136,11 +183,7 @@ PyObject *fb_method(const FbCall *call, FbDefinition *def, PyObject *self, PyObj
 }
 
 PyObject *fb_method_one(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *arg) {
-    PyObject *args = PyTuple_Pack(1, arg);
-    if (!args) return NULL;
-    PyObject *res = fb_method(call, def, self, args, NULL);
-    Py_DECREF(args);
-    return res;
+    return fb_fast_method(call, def, Py_TYPE(self), self, &arg, 1, NULL);
 }
 
 int fb_method_set(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *key,
@@ -149,11 +192,9 @@ int fb_method_set(const FbCall *call, FbDefinition *def, PyObject *self, PyObjec
         PyErr_SetString(PyExc_AttributeError, "cannot delete this attribute");
         return -1;
     }
-    PyObject *args =
-        key && value ? PyTuple_Pack(2, key, value) : PyTuple_Pack(1, key ? key : value);
-    if (!args) return -1;
-    PyObject *res = fb_method(call, def, self, args, NULL);
-    Py_DECREF(args);
+    PyObject *args[] = {key ? key : value, value};
+    PyObject *res =
+        fb_fast_method(call, def, Py_TYPE(self), self, args, key && value ? 2 : 1, NULL);
     if (!res) return -1;
     Py_DECREF(res);
     return 0;
@@ -190,11 +231,8 @@ PyObject *fb_binary(FbDefinition *def, size_t tag, const FbCall *left, const FbC
     }
     if (!modulus || modulus == Py_None) return fb_method_one(call, def, self, other);
     if (call->count < 2) Py_RETURN_NOTIMPLEMENTED;
-    PyObject *args = PyTuple_Pack(2, other, modulus);
-    if (!args) return NULL;
-    PyObject *out = fb_method(call, def, self, args, NULL);
-    Py_DECREF(args);
-    return out;
+    PyObject *args[] = {other, modulus};
+    return fb_fast_method(call, def, Py_TYPE(self), self, args, 2, NULL);
 }
 
 PyObject *fb_comparison(FbDefinition *def, const FbCall *const *calls, PyObject *a, PyObject *b,

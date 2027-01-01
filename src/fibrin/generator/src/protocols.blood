@@ -96,9 +96,9 @@ priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
         if entry.method == "repr" {
             out.push("    int nested = Py_ReprEnter(self);\n")
             out.push("    if (nested < 0) return NULL;\n    if (nested) return PyUnicode_FromString(\"...\");\n")
-            out.push("    PyObject *result = wrap_$i(self, NULL, NULL);\n")
+            out.push("    PyObject *result = wrap_$i(self, NULL, 0, NULL);\n")
             out.push("    Py_ReprLeave(self);\n    return result;\n")
-        } else { out.push("    return wrap_$i(self, NULL, NULL);\n") }
+        } else { out.push("    return wrap_$i(self, NULL, 0, NULL);\n") }
         out.push("}\n")
         add_slot(mut slots, entry.slot, "unary_$i")
     }
@@ -107,11 +107,11 @@ priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
     }
     if method(m, tag, "__call__") is .Some(i) { add_slot(mut slots, "Py_tp_call", "wrap_$i") }
     if method(m, tag, "__bool__") is .Some(i) {
-        out.push("static int truth_$i(PyObject *self) { return fb_boolean(wrap_$i(self, NULL, NULL)); }\n")
+        out.push("static int truth_$i(PyObject *self) { return fb_boolean(wrap_$i(self, NULL, 0, NULL)); }\n")
         add_slot(mut slots, "Py_nb_bool", "truth_$i")
     }
     if method(m, tag, "__hash__") is .Some(i) {
-        out.push("static Py_hash_t hash_$i(PyObject *self) { return fb_hash(wrap_$i(self, NULL, NULL)); }\n")
+        out.push("static Py_hash_t hash_$i(PyObject *self) { return fb_hash(wrap_$i(self, NULL, 0, NULL)); }\n")
         add_slot(mut slots, "Py_tp_hash", "hash_$i")
     } else if method(m, tag, "__eq__").is_some() {
         add_slot(mut slots, "Py_tp_hash", "PyObject_HashNotImplemented")
@@ -164,7 +164,7 @@ priv fn assignment(m: Module, tag: u64, op: str, slot: str, mut slots: str, mut 
 
 priv fn collection_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
     if method(m, tag, "__len__") is .Some(i) {
-        out.push("static Py_ssize_t len_$i(PyObject *self) { return fb_length(wrap_$i(self, NULL, NULL)); }\n")
+        out.push("static Py_ssize_t len_$i(PyObject *self) { return fb_length(wrap_$i(self, NULL, 0, NULL)); }\n")
         add_slot(mut slots, "Py_sq_length", "len_$i")
         add_slot(mut slots, "Py_mp_length", "len_$i")
     }
@@ -206,9 +206,8 @@ priv fn attribute_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
     assignment(m, tag, "attr", "Py_tp_setattro", mut slots, mut out)
     if method(m, tag, "__get__") is .Some(i) {
         out.push("static PyObject *descr_$i(PyObject *self, PyObject *obj, PyObject *type) {\n")
-        out.push("    PyObject *args = PyTuple_Pack(2, obj ? obj : Py_None, type ? type : Py_None);\n")
-        out.push("    if (!args) return NULL;\n    PyObject *value = wrap_$i(self, args, NULL);\n")
-        out.push("    Py_DECREF(args);\n    return value;\n}\n")
+        out.push("    PyObject *args[] = {obj ? obj : Py_None, type ? type : Py_None};\n")
+        out.push("    return wrap_$i(self, args, 2, NULL);\n}\n")
         add_slot(mut slots, "Py_tp_descr_get", "descr_$i")
     }
     let setter = method(m, tag, "__set__")

@@ -33,7 +33,13 @@ IGNORED = {
 }
 
 
-def ignored(path: Path) -> bool:
+def ignored(path: Path, *, source: bool = False) -> bool:
+    if source:
+        # A package can legitimately contain build/, dist/ or venv/.
+        return any(
+            part.startswith(".") or part == "__pycache__" or part.endswith(".egg-info")
+            for part in path.parts
+        )
     return any(
         part in IGNORED or part.startswith(".") or part.endswith(".egg-info") for part in path.parts
     )
@@ -52,14 +58,14 @@ def contained(root: Path, path: Path) -> Path:
     return root / path
 
 
-def files(root: Path, directory: Path, pattern: str = "*") -> list[Path]:
+def files(root: Path, directory: Path, pattern: str = "*", *, source: bool = False) -> list[Path]:
     if directory.is_file():
         return [contained(root, directory.relative_to(root))]
     found = []
     if directory.exists():
         for path in sorted(directory.rglob(pattern)):
             relative = path.relative_to(directory)
-            if ignored(relative) or not path.is_file():
+            if ignored(relative, source=source) or not path.is_file():
                 continue
             found.append(contained(root, path.relative_to(root)))
     return found
@@ -137,7 +143,7 @@ class Project:
     def sources(self) -> list[Path]:
         paths = [
             p
-            for p in files(self.root, self.source, "*.blood")
+            for p in files(self.root, self.source, "*.blood", source=self.source != self.root)
             if p.name not in ("package.blood", "workspace.blood")
         ]
         if not paths or not all(p.suffix == ".blood" for p in paths):
@@ -150,7 +156,7 @@ class Project:
             raise FibrinError("python-source must be a dedicated subdirectory")
         return [
             p
-            for p in files(self.root, self.python_source)
+            for p in files(self.root, self.python_source, source=True)
             if p.suffix not in (".pyc", ".pyo", ".pyd", ".so", ".dylib", ".a", ".o")
         ]
 

@@ -1,0 +1,95 @@
+namespace fibrin_probe
+
+pub fn scoped_sum(values: py.Object) -> i64 needs { py.Python } fails { py.Error } {
+    let it = values.iter()?
+    let mark = py.checkpoint()
+    let total = 0i64
+    while true {
+        let .Some(item) = it.next()? else { break }
+        total += item.as_i64()?
+        mark.release()?
+    }
+    total
+}
+
+pub fn stale_after_reuse() -> py.Object needs { py.Python } fails { py.Error } {
+    let mark = py.checkpoint()
+    let expired = py.string("expired")?
+    mark.release()?
+    let _ = py.string("replacement")?
+    expired
+}
+
+pub fn expired_mark() needs { py.Python } fails { py.Error } {
+    let first = py.checkpoint()
+    let _ = py.int(1)?
+    let second = py.checkpoint()
+    first.release()?
+    let _ = py.int(2)?
+    second.release()?
+}
+
+pub fn pinned_group(values: Vec<py.Object>) -> Vec<py.Object> { values.clone() }
+pub fn pinned_rows(values: Vec<(i64, py.Object)>) -> Vec<(i64, py.Object)> { values.clone() }
+pub fn pinned_mapping(values: Map<str, Vec<Option<py.Error>>>) -> Map<str, Vec<Option<py.Error>>> {
+    values.clone()
+}
+
+pub fn kept_item(source: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    let mark = py.checkpoint()
+    let item = source.at(0)?.pin()?
+    mark.release()?
+    item
+}
+pub fn sum_input(values: Vec<i64>) -> i64 {
+    let total = 0i64
+    for v in values { total += v }
+    total
+}
+
+pub fn count_buffers(values: Vec<Option<py.Buffer>>) -> u64 needs { py.Python } fails { py.Error } {
+    let total = 0u64
+    for slot in values { if slot is .Some(b) { total += b.nbytes()? } }
+    total
+}
+
+priv struct Inner { obj: py.Object }
+
+/// @py(skip)
+pub struct Layer { data: Vec<Inner> }
+
+pub struct Outer { priv layer: Layer }
+
+pub fn Outer.new(o: py.Object) -> Outer {
+    Outer { layer: Layer { data: [Inner { obj: o }] } }
+}
+
+pub fn Outer.get(o: Outer) -> py.Object { o.layer.data[0].obj }
+
+priv enum Cache {
+    Empty
+    Error { problem: py.Error }
+    Value(Inner)
+}
+
+pub struct Cached { priv state: Result<i64, Cache> }
+
+pub fn Cached.new(value: py.Object, error: bool = false) -> Cached needs { py.Python } fails { py.Error } {
+    let payload: Cache = if error { .Error { problem: value.as_error()? } }
+        else { .Value(Inner { obj: value }) }
+    Cached { state: .Err(payload) }
+}
+
+pub fn Cached.get(c: Cached) -> py.Object needs { py.Python } fails { py.Error } {
+    match c.state {
+        .Err(.Error { problem }) => problem.as_object()?,
+        .Err(.Value(inner)) => inner.obj,
+        _ => py.none()?,
+    }
+}
+
+pub struct HeldCell { priv state: Result<i64, Cell> }
+pub fn HeldCell.new(value: py.Object) -> HeldCell { HeldCell { state: .Err(Cell { value }) } }
+pub fn HeldCell.get(c: HeldCell) -> py.Object needs { py.Python } fails { py.Error } {
+    match c.state { .Ok(_) => py.none()?, .Err(cell) => cell.value }
+}

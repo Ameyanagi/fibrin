@@ -45,6 +45,12 @@ include = ["tests", "docs/*.txt"]""",
     (base / "python/mixed_demo/util.py").write_text("offset = 2\n")
     (base / "python/mixed_demo/extra.csv").write_text("a,b\n1,2\n")
     (base / "python/mixed_demo/old.so").write_bytes(b"old binary")
+    for name in ("build", "dist", "venv"):
+        package = base / "python/mixed_demo" / name
+        package.mkdir()
+        (package / "__init__.py").write_text(f"kind = {name!r}\n")
+    (base / "src/build").mkdir()
+    (base / "src/build/info.blood").write_text("pub fn info() -> i64 { 42 }\n")
     with (base / "python/mixed_demo/__init__.py").open("a") as stream:
         stream.write("def main():\n    return add(40, 2)\n")
     return Project.load(base)
@@ -93,6 +99,9 @@ import sys
 sys.path.insert(0, {str(tree)!r})
 from importlib.metadata import distribution
 import mixed_demo
+from mixed_demo import build, dist, venv
+assert (build.kind, dist.kind, venv.kind) == ("build", "dist", "venv")
+assert mixed_demo._native.info() == 42
 assert mixed_demo.main() == 42
 assert distribution("mixed-demo").version == '0.1.0'
 assert mixed_demo._native.__name__ == 'mixed_demo._native'
@@ -117,6 +126,10 @@ def test_reproducible_source_package(mixed, tmp_path, monkeypatch):
             "COPYING.txt",
             "README.md",
             "src/lib.blood",
+            "src/build/info.blood",
+            "python/mixed_demo/build/__init__.py",
+            "python/mixed_demo/dist/__init__.py",
+            "python/mixed_demo/venv/__init__.py",
             "python/mixed_demo/__init__.py",
             "python/mixed_demo/extra.csv",
             "tests/test_add.py",

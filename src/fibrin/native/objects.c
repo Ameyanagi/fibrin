@@ -142,6 +142,29 @@ FbRef fb_getitem(FbRef ref, FbRef key) {
     PyObject *o = fb_lookup(ref), *k = fb_lookup(key);
     return o && k ? fb_keep(PyObject_GetItem(o, k)) : 0;
 }
+FbRef fb_item_at(FbRef ref, int64_t index) {
+    PyObject *o = fb_lookup(ref);
+    if (!o) return 0;
+    if (PyTuple_CheckExact(o) && index >= 0)
+        return fb_keep(Py_XNewRef(PyTuple_GetItem(o, (Py_ssize_t)index)));
+    PyObject *key = PyLong_FromLongLong(index);
+    if (!key) return 0;
+    PyObject *value = PyObject_GetItem(o, key);
+    Py_DECREF(key);
+    return fb_keep(value);
+}
+int32_t fb_is_tuple(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    return o ? PyTuple_Check(o) : -1;
+}
+int32_t fb_is_instance(FbRef ref, FbRef cls) {
+    PyObject *o = fb_lookup(ref), *type = fb_lookup(cls);
+    return o && type ? PyObject_IsInstance(o, type) : -1;
+}
+int32_t fb_is_callable(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    return o ? PyCallable_Check(o) : -1;
+}
 int32_t fb_setitem(FbRef ref, FbRef key, FbRef val) {
     PyObject *o = fb_lookup(ref), *k = fb_lookup(key), *v = val ? fb_lookup(val) : NULL;
     if (!o || !k || (val && !v)) return -1;
@@ -182,6 +205,17 @@ FbRef fb_call(FbRef ref, const FbRef *items, size_t n, FbRef kwargs) {
         PyErr_SetString(PyExc_TypeError, "keyword arguments must be a dict");
         return 0;
     }
+    if (!kw && !n) return fb_keep(PyObject_CallNoArgs(o));
+#if !defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030c0000
+    if (!kw && n <= 8) {
+        PyObject *stack[8];
+        for (size_t i = 0; i < n; i++) {
+            stack[i] = fb_lookup(items[i]);
+            if (!stack[i]) return 0;
+        }
+        return fb_keep(PyObject_Vectorcall(o, stack, n, NULL));
+    }
+#endif
     PyObject *args = sequence(items, n, true);
     if (!args) return 0;
     PyObject *keywords = kw ? PyDict_Copy(kw) : NULL;
@@ -193,6 +227,25 @@ FbRef fb_call(FbRef ref, const FbRef *items, size_t n, FbRef kwargs) {
 FbRef fb_iter(FbRef ref) {
     PyObject *o = fb_lookup(ref);
     return o ? fb_keep(PyObject_GetIter(o)) : 0;
+}
+FbRef fb_keys(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    if (!o) return 0;
+    /* PyMapping_Check also accepts lists, tuples and other sequences. */
+    if (!PyDict_Check(o)) {
+        PyObject *abc = PyImport_ImportModule("collections.abc");
+        if (!abc) return 0;
+        PyObject *mapping = PyObject_GetAttrString(abc, "Mapping");
+        Py_DECREF(abc);
+        if (!mapping) return 0;
+        int ok = PyObject_IsInstance(o, mapping);
+        Py_DECREF(mapping);
+        if (ok <= 0) {
+            if (!ok) PyErr_SetString(PyExc_TypeError, "expected a mapping");
+            return 0;
+        }
+    }
+    return fb_keep(PyObject_GetIter(o));
 }
 int32_t fb_next(FbRef ref, FbRef *out) {
     PyObject *o = fb_lookup(ref);

@@ -128,30 +128,49 @@ class Build:
         p = self.project
         report = json.loads(
             self.blood(
-                "--json", "map", p.namespace + ".*", "--sig", "--limit", "100000", quiet=True
+                "--json",
+                "map",
+                p.namespace + ".*",
+                "--sig",
+                "--outline",
+                "--limit",
+                "100000",
+                quiet=True,
             )
         )
         if report.get("skipped"):
             raise FibrinError("the Blood compiler truncated the public interface")
-        kinds = {
-            entry["name"]: entry["kind"]
-            for entry in report["sigs"]
+        entries = {
+            entry["name"]: entry
+            for entry in report["outline"]
             if entry["kind"] in ("struct", "enum", "fn", "const")
-            and entry.get("visibility") == "pub"
+            and (entry.get("visibility") == "pub" or entry["kind"] in ("struct", "enum"))
             and entry["file"].startswith("src/user/")
             and entry["name"].startswith(p.namespace + ".")
-            and entry["name"].removeprefix(p.namespace + ".").count(".") <= 1
             and entry["name"] != p.namespace + ".main"
         }
-        names = sorted(kinds)
+        # A name with a second component may be a method or a declaration
+        # inside a subnamespace. Only the former belongs to this module.
+        names = []
+        for name, entry in entries.items():
+            path = name.removeprefix(p.namespace + ".").split(".")
+            if len(path) == 1:
+                names.append(name)
+            elif len(path) == 2 and entry["kind"] in ("fn", "const"):
+                owner = entries.get(name.rsplit(".", 1)[0])
+                if owner and owner["kind"] in ("struct", "enum"):
+                    names.append(name)
+        names.sort()
         items = []
         for i in range(0, len(names), 64):
             batch = names[i : i + 64]
             doc = json.loads(self.blood("--json", "show", "--sig", "--docs", *batch, quiet=True))
             for item in doc.get("items", [doc]):
-                if item.get("name") not in kinds:
+                if item.get("name") not in batch:
                     raise FibrinError("could not reflect the requested Blood declaration")
-                item["kind"] = kinds[item["name"]]
+                entry = entries[item["name"]]
+                item["kind"] = entry["kind"]
+                item["private"] = entry["visibility"] != "pub"
                 items.append(item)
         spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
         return Interface(spec, p.explicit).load(items)
@@ -166,6 +185,12 @@ class Build:
             cwd=self.work,
             verbose=self.verbose,
         )
+        # Parsing alone accepts duplicate arguments. Compile without executing
+        # the stub for check, stubgen and every wheel-building frontend.
+        try:
+            compile((self.work / "interface.pyi").read_bytes(), "interface.pyi", "exec")
+        except SyntaxError as exc:
+            raise FibrinError(f"invalid generated Python signature: {exc}") from exc
         shutil.copyfile(self.work / "bindings.blood", self.source / "fibrin_bindings.blood")
         return spec
 

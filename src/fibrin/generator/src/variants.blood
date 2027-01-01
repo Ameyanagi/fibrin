@@ -3,15 +3,19 @@ namespace fibrin_gen
 // A native variant stores the whole enum. Field access and conversion use
 // compiler-checked patterns, so no layout assumptions cross the C boundary.
 fn variant_pattern(cls: Class, bindings: Vec<str>) -> str {
-    let prefix = ".r#${cls.variant}"
-    if cls.members.is_empty() { return prefix }
+    pattern(cls.variant, cls.members, cls.named, bindings)
+}
+
+fn pattern(name: str, members: Vec<str>, named: bool, bindings: Vec<str>) -> str {
+    let prefix = ".r#$name"
+    if members.is_empty() { return prefix }
     let args = ""
-    for i in 0..cls.members.len() {
-        let field = if cls.named { "r#${cls.members[i]}: " } else { "" }
+    for i in 0..members.len() {
+        let field = if named { "r#${members[i]}: " } else { "" }
         let binding = if bindings.is_empty() { "_" } else { bindings[i] }
         append_arg(mut args, "$field$binding")
     }
-    if cls.named { "$prefix { $args }" } else { "$prefix($args)" }
+    if named { "$prefix { $args }" } else { "$prefix($args)" }
 }
 
 fn variant_field(cls: Class, field: str) -> str {

@@ -42,7 +42,7 @@ static int start(void) {
         if (rc < 0) return -1;
     }
     FbFrame frame;
-    fb_begin(&frame, module);
+    if (fb_begin(&frame, module, NULL) < 0) return -1;
     PyObject *result = fb_finish(&frame, fb_main());
     if (!result) return -1;
     long code = PyLong_AsLong(result);

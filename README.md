@@ -69,7 +69,7 @@ pub fn apply(callback: py.Object, n: i64) -> py.Object needs { py.Python } fails
 }
 ```
 
-The generated wrapper converts arguments first, calls the Blood function, then converts its result. It releases temporary Python references on return, failure or trap. Store a `py.Object` in an exported struct to keep the Python object alive across calls. Fibrin tracks these references through private fields, other exported structs and supported containers. Untracked handles from a past call raise `ReferenceError`. A `py.Buffer` is a temporary view. Keep its owner as a `py.Object` and call `.buffer()` when you need a view.
+The generated wrapper converts arguments first, calls the Blood function, then converts its result. It releases temporary Python references on return, failure or trap. Store a `py.Object` in an exported struct to keep the Python object alive across calls. Fibrin tracks these references through private fields, nested structs and supported containers. Untracked handles from a past call raise `ReferenceError`. See [Calling Python from Blood](docs/objects.md) for callbacks, scoped references and processing long streams.
 
 A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
 

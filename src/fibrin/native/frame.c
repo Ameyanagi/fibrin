@@ -1,31 +1,206 @@
 #include "frame.h"
 
-/* The TLS stack keeps recursive calls independent. Disjoint ranges make
- * stale handles fail validation even on another thread or after re-entry. */
+/* Each thread reserves disjoint blocks of tokens. Live tokens within a
+ * frame stay ordered, including across recursive calls and rewinds. A
+ * discarded token can never silently refer to the next value in its slot. */
 _Thread_local FbFrame *fb_frame;
-#define FB_STRIDE (UINT64_C(1) << 24)
-static _Atomic uint64_t next_base = FB_STRIDE;
+#define FB_BLOCK UINT64_C(4096)
+static _Atomic FbRef next_block = 1;
+static _Thread_local FbRef next_local, limit;
 
-void fb_begin(FbFrame *f, PyObject *module) {
-    *f = (FbFrame){.parent = fb_frame,
-                   .module = module,
-                   .capacity = 16,
-                   .base = atomic_fetch_add_explicit(&next_base, FB_STRIDE, memory_order_relaxed)};
+static FbRef reserve_block(void) {
+    FbRef block = atomic_load_explicit(&next_block, memory_order_relaxed);
+    do {
+        if (block > UINT64_MAX - FB_BLOCK) {
+            PyErr_SetString(PyExc_OverflowError, "exhausted Fibrin reference identifiers");
+            return 0;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(&next_block, &block, block + FB_BLOCK,
+                                                    memory_order_relaxed, memory_order_relaxed));
+    return block;
+}
+
+static FbRef fresh_token(void) {
+    if (next_local == limit) {
+        FbRef block = reserve_block();
+        if (!block) return 0;
+        next_local = block;
+        limit = block + FB_BLOCK;
+    }
+    return next_local++;
+}
+
+/* Long-lived inputs are dense, even when converting one element creates
+ * many short-lived handles. One block number covers 4096 owned references.
+ * Grow the last block on demand, without copying earlier blocks. */
+typedef struct {
+    FbRef base;
+    PyObject **items;
+} FbPinBlock;
+
+struct FbPins {
+    size_t used, capacity;
+    FbPinBlock *blocks;
+};
+
+FbRef fb_pin(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    if (!o) return 0;
+    FbFrame *f = fb_frame;
+    if (!f->pins) {
+        f->pins = PyMem_Calloc(1, sizeof(FbPins));
+        if (!f->pins) goto oom;
+    }
+    FbPins *pins = f->pins;
+    size_t index = pins->used / FB_BLOCK;
+    size_t offset = pins->used % FB_BLOCK;
+    if (!offset) {
+        if (index == pins->capacity) {
+            size_t cap = index ? index * 2 : 4;
+            if (cap > PY_SSIZE_T_MAX / sizeof(FbPinBlock)) goto oom;
+            FbPinBlock *blocks = PyMem_Realloc(pins->blocks, cap * sizeof(FbPinBlock));
+            if (!blocks) goto oom;
+            pins->blocks = blocks;
+            pins->capacity = cap;
+        }
+        FbRef base = reserve_block();
+        if (!base) return 0;
+        pins->blocks[index] = (FbPinBlock){base, NULL};
+    }
+    FbPinBlock *block = &pins->blocks[index];
+    if (!offset || (offset >= 16 && !(offset & (offset - 1)))) {
+        size_t size = offset ? offset * 2 : 16;
+        PyObject **items = PyMem_Realloc(block->items, size * sizeof(*items));
+        if (!items) goto oom;
+        block->items = items;
+    }
+    block->items[offset] = Py_NewRef(o);
+    pins->used++;
+    return block->base + offset;
+oom:
+    PyErr_NoMemory();
+    return 0;
+}
+
+static PyObject *find_pin(const FbPins *pins, FbRef ref) {
+    size_t lo = 0, hi = (pins->used + FB_BLOCK - 1) / FB_BLOCK;
+    while (lo < hi) {
+        size_t i = lo + (hi - lo) / 2;
+        FbPinBlock block = pins->blocks[i];
+        if (ref < block.base)
+            hi = i;
+        else if (ref - block.base >= FB_BLOCK)
+            lo = i + 1;
+        else {
+            size_t offset = ref - block.base;
+            return i * FB_BLOCK + offset < pins->used ? block.items[offset] : NULL;
+        }
+    }
+    return NULL;
+}
+
+static void release_pins(FbPins *pins) {
+    while (pins->used) {
+        size_t i = --pins->used;
+        PyObject **items = pins->blocks[i / FB_BLOCK].items;
+        Py_DECREF(items[i % FB_BLOCK]);
+        if (!(i % FB_BLOCK)) PyMem_Free(items);
+    }
+    PyMem_Free(pins->blocks);
+    PyMem_Free(pins);
+}
+
+/* Greenlets can suspend the C stack that holds fb_frame. Blood also uses
+ * thread-local trap targets, so overlapping stacks cannot enter the same
+ * extension. Keep the identity in TLS, outside the possibly suspended stack.
+ * Ordinary callbacks, even through another interpreter, are still nested. */
+static _Thread_local FbStack active;
+
+static PyObject *greenlet_current(FbState *state) {
+    /* Never import an optional package or run a Python-level import hook. */
+    if (!state || !state->greenlet_name) return NULL;
+    PyObject *modules = PyImport_GetModuleDict();
+    PyObject *module;
+#if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)
+    if (PyDict_GetItemRef(modules, state->greenlet_name, &module) <= 0) return NULL;
+#else
+    module = PyDict_GetItemWithError(modules, state->greenlet_name);
+    if (!module) return NULL;
+    Py_INCREF(module);
+#endif
+    PyObject *fn = NULL;
+    if (PyModule_Check(module)) {
+        PyObject *dict = PyModule_GetDict(module);
+#if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)
+        PyDict_GetItemStringRef(dict, "getcurrent", &fn);
+#else
+        fn = Py_XNewRef(PyDict_GetItemString(dict, "getcurrent"));
+#endif
+    }
+    Py_DECREF(module);
+    if (fn && !PyCFunction_Check(fn)) Py_CLEAR(fn);
+    return fn;
+}
+
+static int check_stack(FbStack *next, FbState *state) {
+    bool nested = active.thread == next->thread;
+    next->getcurrent =
+        nested && active.getcurrent ? Py_NewRef(active.getcurrent) : greenlet_current(state);
+    if (!next->getcurrent) return PyErr_Occurred() ? -1 : 0;
+    PyObject *current = PyObject_CallNoArgs(next->getcurrent);
+    if (!current) return -1;
+    /* An owning reference would stop an abandoned suspended greenlet from
+     * unwinding its stack on collection. Only compare the identity. */
+    next->stack = (uintptr_t)current;
+    bool valid = !nested || active.stack == next->stack;
+    if (nested && !active.getcurrent) {
+        /* The callback imported greenlet after entering on the main stack. */
+        PyObject *parent = PyObject_GetAttrString(current, "parent");
+        valid = parent == Py_None;
+        Py_XDECREF(parent);
+    }
+    Py_DECREF(current);
+    if (valid) return 0;
+    if (!PyErr_Occurred())
+        PyErr_SetString(PyExc_RuntimeError,
+                        "cannot enter Blood from another suspended Python stack");
+    return -1;
+}
+
+int fb_begin(FbFrame *f, PyObject *module, FbState *state) {
+    FbStack next = {.thread = PyThreadState_Get()};
+    if (check_stack(&next, state) < 0) {
+        Py_XDECREF(next.getcurrent);
+        return -1;
+    }
+    memset(f, 0, offsetof(FbFrame, small));
+    f->parent = fb_frame;
+    f->module = module;
+    f->state = state;
+    f->capacity = 16;
+    f->base = fresh_token();
+    if (!f->base) {
+        Py_XDECREF(next.getcurrent);
+        return -1;
+    }
+    f->previous = active;
+    active = next;
     f->objects = f->small;
     fb_frame = f;
+    return 0;
 }
 
 FbRef fb_keep(PyObject *o) {
     if (!o) return 0;
     FbFrame *f = fb_frame;
-    if (!f || f->used == FB_STRIDE - 1) {
+    if (!f || f->capacity > PY_SSIZE_T_MAX / 2 / sizeof(FbLocal)) {
         Py_DECREF(o);
         PyErr_SetString(PyExc_RuntimeError, "Fibrin call frame exhausted");
         return 0;
     }
     if (f->used == f->capacity) {
         size_t capacity = f->capacity * 2;
-        PyObject **items = PyMem_Malloc(capacity * sizeof(*items));
+        FbLocal *items = PyMem_Malloc(capacity * sizeof(*items));
         if (!items) {
             Py_DECREF(o);
             PyErr_NoMemory();
@@ -36,24 +211,77 @@ FbRef fb_keep(PyObject *o) {
         f->capacity = capacity;
         f->objects = items;
     }
-    f->objects[f->used++] = o;
-    return f->base + f->used;
+    FbRef token = fresh_token();
+    if (!token) {
+        Py_DECREF(o);
+        return 0;
+    }
+    f->objects[f->used++] = (FbLocal){token, o};
+    return token;
+}
+
+/* The common case is a directly indexed token from the contiguous prefix
+ * or the most recent run. Search only if nested calls left gaps. */
+static inline size_t find_local(const FbFrame *f, FbRef ref) {
+    size_t n = f->used;
+    size_t i = (size_t)(ref - f->base - 1);
+    if (i < n && f->objects[i].token == ref) return i;
+    if (!n || ref <= f->base || ref > f->objects[n - 1].token) return SIZE_MAX;
+    size_t back = (size_t)(f->objects[n - 1].token - ref);
+    if (back < n && f->objects[n - 1 - back].token == ref) return n - 1 - back;
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (f->objects[mid].token == ref) return mid;
+        if (f->objects[mid].token < ref)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return SIZE_MAX;
 }
 
 PyObject *fb_lookup(FbRef ref) {
     FbFrame *f = fb_frame;
-    if (!f || ref - f->base - 1 >= f->used) {
-        if (f && f->borrowed_links) {
-            PyObject *key = PyLong_FromUnsignedLongLong(ref);
-            if (!key) return NULL;
-            PyObject *value = PyDict_GetItemWithError(f->borrowed_links, key);
-            Py_DECREF(key);
-            if (value || PyErr_Occurred()) return value;
+    if (f) {
+        size_t i = find_local(f, ref);
+        if (i != SIZE_MAX) return f->objects[i].value;
+        if (f->pins) {
+            PyObject *value = find_pin(f->pins, ref);
+            if (value) return value;
         }
-        PyErr_SetString(PyExc_ReferenceError, "Python object belongs to a different Fibrin call");
-        return NULL;
     }
-    return f->objects[ref - f->base - 1];
+    if (f && f->borrowed_links) {
+        PyObject *key = PyLong_FromUnsignedLongLong(ref);
+        if (!key) return NULL;
+        PyObject *value = PyDict_GetItemWithError(f->borrowed_links, key);
+        Py_DECREF(key);
+        if (value || PyErr_Occurred()) return value;
+    }
+    PyErr_SetString(PyExc_ReferenceError,
+                    "Python object belongs to a different Fibrin call or expired scope");
+    return NULL;
+}
+
+FbRef fb_mark(void) {
+    FbFrame *f = fb_frame;
+    return f->used ? f->objects[f->used - 1].token : f->base;
+}
+
+int32_t fb_rewind(FbRef mark) {
+    FbFrame *f = fb_frame;
+    size_t count = 0;
+    if (mark != f->base) {
+        size_t i = find_local(f, mark);
+        if (i == SIZE_MAX) {
+            PyErr_SetString(PyExc_ReferenceError, "expired Fibrin checkpoint");
+            return -1;
+        }
+        count = i + 1;
+    }
+    while (f->used > count)
+        Py_DECREF(f->objects[--f->used].value);
+    return 0;
 }
 
 void fb_converting_operand(bool active) {
@@ -92,23 +320,29 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
     fb_trap();
     PyObject *value = NULL;
     if (!PyErr_Occurred()) {
-        if (result)
+        if (result && f->used && f->objects[f->used - 1].token == result)
+            value = f->objects[--f->used].value;
+        else if (result)
             value = Py_XNewRef(fb_lookup(result));
         else
             PyErr_SetString(PyExc_RuntimeError, "Blood returned no result or exception");
     }
 
     PyObject *type, *error, *tb;
-    PyErr_Fetch(&type, &error, &tb);
+    if (!value) PyErr_Fetch(&type, &error, &tb);
     if (f->guard) atomic_store_explicit(&f->guard->busy, false, memory_order_release);
     if (f->snapshot) atomic_store_explicit(&f->snapshot->busy, false, memory_order_release);
     fb_frame = f->parent;
+    PyObject *getcurrent = active.getcurrent;
+    active = f->previous;
+    Py_XDECREF(getcurrent);
     Py_XDECREF(f->pending_links);
     Py_XDECREF(f->borrowed_links);
     while (f->used)
-        Py_DECREF(f->objects[--f->used]);
+        Py_DECREF(f->objects[--f->used].value);
     if (f->objects != f->small) PyMem_Free(f->objects);
-    PyErr_Restore(type, error, tb);
+    if (f->pins) release_pins(f->pins);
+    if (!value) PyErr_Restore(type, error, tb);
     return value;
 }
 

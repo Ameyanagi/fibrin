@@ -1,0 +1,6 @@
+namespace fibrin_probe.internal
+
+pub struct Helper { n: i32 }
+priv struct Cell { unrelated: i64 }
+pub const N: i32 = 5
+pub fn helper() -> Helper { Helper { n: N } }

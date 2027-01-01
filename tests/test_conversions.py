@@ -15,6 +15,33 @@ EPOCH = dt.datetime(1970, 1, 1, tzinfo=UTC)
 MAX_US = (2**63 - 1) // 1000
 
 
+def test_datetime_with_no_offset_is_naive(core):
+    class Floating(dt.tzinfo):
+        def utcoffset(self, value):
+            return None
+
+    when = dt.datetime(2025, 1, 2, 4, 5, tzinfo=Floating())
+    assert core.civil(when) == when.replace(tzinfo=None)
+    assert core.time_roundtrip(when.timetz()) == when.time()
+    with pytest.raises(ValueError):
+        core.instant(when)
+
+
+def test_strict_container_kinds(core):
+    from collections import UserDict
+    from types import MappingProxyType
+
+    data = {2: 10, 0: 20}
+    for mapping in [data, UserDict(data), MappingProxyType(data)]:
+        assert core.lookup(mapping) == data
+    for seq in [[2, 0, 1], (0, 1), ""]:
+        with pytest.raises(TypeError, match="mapping"):
+            core.lookup(seq)
+    with pytest.raises(TypeError, match="iterable of strings"):
+        core.strings("together")
+    assert core.strings(iter("abc")) == ["a", "b", "c"]
+
+
 @given(a=st.integers(), b=st.integers())
 def test_bigints(core, a, b):
     assert core.large_sum(a, b) == a + b

@@ -38,6 +38,7 @@ typedef struct {
     FbEntry entry;
     size_t count;
     const FbParam *params;
+    size_t direct_min;
 } FbCall;
 
 typedef struct {
@@ -83,6 +84,10 @@ int fb_module_clear(PyObject *module);
 void fb_module_free(void *module);
 PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObject *requested_type,
                     PyObject *args, PyObject *kwargs);
+PyObject *fb_fast(const FbCall *call, PyObject *module, PyObject *self, PyObject *const *args,
+                  Py_ssize_t argc, PyObject *names);
+PyObject *fb_fast_method(const FbCall *call, FbDefinition *def, PyTypeObject *type, PyObject *self,
+                         PyObject *const *args, Py_ssize_t argc, PyObject *names);
 PyObject *fb_owner(PyTypeObject *type, FbDefinition *def);
 PyObject *fb_class_invoke(const FbCall *call, FbDefinition *def, PyTypeObject *cls,
                           PyObject *receiver, PyObject *requested, PyObject *args,
@@ -102,5 +107,5 @@ int fb_boolean(PyObject *value);
 Py_hash_t fb_hash(PyObject *value);
 
 #define FB_METHOD(name, fn, flags, doc)                                                            \
-    {name, (PyCFunction)(void (*)(void))(fn), (flags) | METH_VARARGS | METH_KEYWORDS, doc}
+    {name, (PyCFunction)(void (*)(void))(fn), (flags) | METH_KEYWORDS, doc}
 #endif

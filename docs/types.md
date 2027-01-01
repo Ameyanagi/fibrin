@@ -54,7 +54,7 @@ Paths cross the boundary as filesystem bytes via [`os.fsencode` and `os.fsdecode
 | --- | --- | --- |
 | `std.time.Date` | `datetime.date` | Calendar date only. A datetime must be converted explicitly with `.date()` |
 | `std.time.TimeOfDay` | `datetime.time` | No timezone or fold flag |
-| `std.time.DateTime` | `datetime.datetime` | Civil time, with `tzinfo=None` and `fold=0` |
+| `std.time.DateTime` | `datetime.datetime` | A naive civil time with `fold=0`. An input with `utcoffset() is None` is naive. The output has `tzinfo=None` |
 | `std.time.Timestamp` | `datetime.datetime` | An aware datetime. The result represents the same instant in UTC |
 | `std.time.Duration` | `datetime.timedelta` | Signed elapsed time |
 
@@ -68,9 +68,9 @@ Blood stores timestamps and durations as signed 64-bit nanoseconds. The largest 
 | --- | --- | --- |
 | `Option<T>` | `T` or `None` | A value of `T` or `None` |
 | `(A, B, ...)` | `tuple` | A tuple of the declared length |
-| `Vec<T>` or `[T]` | `list` | An iterable, except the byte special case |
+| `Vec<T>` or `[T]` | `list` | An iterable, except the byte special case. `Vec<str>` rejects a bare `str`. Pass `iter(text)` to split it into characters |
 | `Set<T>` | `set` | An iterable of elements |
-| `Map<K, V>` | `dict` | A mapping, iterated over its keys |
+| `Map<K, V>` | `dict` | A `dict` or `collections.abc.Mapping`, iterated over its keys |
 | A public struct | A native class | An instance of the same class or an allowed subclass |
 | A fieldless enum | `enum.Enum` or `enum.IntEnum` | A member of that enum |
 | An enum with payloads | A nested native class | A [variant](classes.md#enums) of the enum |

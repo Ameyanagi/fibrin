@@ -92,6 +92,6 @@ Methods on the enum are shared by its variants. Instance methods take a read-onl
 
 Converting a native class argument to its Blood struct takes a snapshot. Returning that struct creates a Python instance with the same Blood values. To keep the exact Python object, accept or return `py.Object`. Within a method, `py.receiver()?` gives the current Python receiver.
 
-Use `py.Object` and `py.Error` fields to retain Python objects and exceptions between calls. Fibrin traces fields through supported collections, exported nested structs and enum payloads. A `py.Buffer` is valid only for the current call. Store its owner as `py.Object` and use `.buffer()?` to acquire a fresh view.
+Use `py.Object` and `py.Error` fields to retain Python objects and exceptions between calls. Fibrin traces fields through supported collections, both branches of `Result`, and nested structs and enum payloads in the binding namespace. The nested types may be private or marked `@py(skip)`. A `py.Buffer` is valid only for the current call. Store its owner as `py.Object` and use `.buffer()?` to acquire a fresh view.
 
 Every native instance supports weak references. Add `@py(dict)` to allow arbitrary Python attributes or `@py(subclass)` to allow Python subclasses. Overlapping calls that borrow one native receiver raise `RuntimeError`. A `mut` call commits the new value on success and on a declared failure. A checked runtime trap leaves the previous value in place.

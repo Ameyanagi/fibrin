@@ -10,7 +10,7 @@
 
 /* Keep critical sections local to the native access. Never hold one over
  * an entire Blood function or a callback into arbitrary Python code. */
-#ifdef Py_GIL_DISABLED
+#if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)
 #define FB_BEGIN_ACCESS(o) Py_BEGIN_CRITICAL_SECTION(o)
 #define FB_END_ACCESS() Py_END_CRITICAL_SECTION()
 #else
@@ -22,7 +22,7 @@
  * share storage, so the lock belongs to their common owner. */
 static inline PyObject *fb_buffer_owner(PyObject *o) {
     if (!o) return Py_NewRef(Py_None);
-#ifdef Py_GIL_DISABLED
+#if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)
     if (PyMemoryView_Check(o)) {
 #ifndef Py_LIMITED_API
         PyObject *base = PyMemoryView_GET_BASE(o);
@@ -36,6 +36,11 @@ static inline PyObject *fb_buffer_owner(PyObject *o) {
 }
 
 typedef uint64_t FbRef;
+typedef struct {
+    FbRef token;
+    PyObject *value;
+} FbLocal;
+typedef struct FbPins FbPins;
 typedef FbRef (*FbEntry)(void);
 typedef uint64_t (*FbCreate)(void);
 typedef void (*FbDrop)(uint64_t, uint64_t);
@@ -68,7 +73,14 @@ typedef struct {
 typedef struct {
     FbType *types;
     size_t count;
+    PyObject *greenlet_name;
 } FbState;
+
+typedef struct {
+    PyThreadState *thread;
+    PyObject *getcurrent;
+    uintptr_t stack;
+} FbStack;
 
 /* A frame borrows the module, receiver, bound arguments and optional class.
  * All new references are owned by its local table. Even a Blood trap returns
@@ -79,12 +91,13 @@ typedef struct FbFrame {
     FbState *state;
     PyObject *receiver;
     PyObject *requested_type;
-    PyObject **args;
+    PyObject *const *args;
     size_t nargs;
     FbRef base;
     size_t used, capacity;
-    PyObject **objects;
-    PyObject *small[16];
+    FbLocal *objects;
+    FbPins *pins;
+    FbStack previous;
     PyThreadState *detached;
     bool converting_operand;
     FbInstance *guard;
@@ -92,10 +105,11 @@ typedef struct FbFrame {
     FbInstance *snapshot;
     PyObject *borrowed_links;
     PyObject *pending_links;
+    FbLocal small[16];
 } FbFrame;
 
 extern _Thread_local FbFrame *fb_frame;
-void fb_begin(FbFrame *frame, PyObject *module);
+int fb_begin(FbFrame *frame, PyObject *module, FbState *state);
 PyObject *fb_finish(FbFrame *frame, FbRef result);
 void fb_trap(void);
 FbRef fb_keep(PyObject *owned);

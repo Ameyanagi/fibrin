@@ -37,6 +37,8 @@ class Type:
     traced: bool = False
     failure: str = ""
     fallible: bool = False
+    references: list[TracedField] = field(default_factory=list)
+    variants: list[HiddenVariant] = field(default_factory=list)
 
 
 @dataclass
@@ -70,6 +72,13 @@ class Function:
 class TracedField:
     name: str
     ty: int
+
+
+@dataclass
+class HiddenVariant:
+    name: str
+    members: list[str]
+    named: bool
 
 
 @dataclass
@@ -187,6 +196,7 @@ class Interface:
         self.explicit = explicit
         self.class_ids: dict[str, int] = {}
         self.type_ids: dict[str, int] = {}
+        self.private_types: dict[str, list[HiddenVariant]] = {}
         self.names: set[tuple[int, str]] = {(-1, "__version__")}
         self.properties: dict[tuple[int, str], set[str]] = {}
         self.init = False
@@ -231,6 +241,8 @@ class Interface:
             tag = self.class_ids[ty]
             cls = self.mod.classes[tag]
             return Type(ty, cls.kind, cls.name, tag=tag)
+        if ty in self.private_types:
+            return Type(ty, "private", "Any", variants=self.private_types[ty])
         if ty.startswith("(") and ty.endswith(")"):
             children = [self.resolve(t) for t in split_top(ty[1:-1])]
             if len(children) < 2:
@@ -580,7 +592,7 @@ class Interface:
         Compute a fixed point so forward references and recursive types work.
         Private Blood-only fields without any py.Object need no conversion.
         """
-        roots = {"py.Object", "py.Error"}
+        roots = {"py.Object", "py.Error", "py.Buffer"}
         fields: dict[str, dict[str, str]] = {}
         for fn in self.mod.functions:
             if fn.kind != "record":
@@ -596,28 +608,52 @@ class Interface:
             before = len(roots)
             for symbol, members in structs.items():
                 for member in members:
-                    ty = member["ty"]
+                    ty = member.get("ty", "")
                     names = re.findall(r"(?:\w+\.)*\w+", ty)
                     if any(self.local(name) in roots for name in names):
                         fields.setdefault(symbol, {})[member["name"]] = ty
                         roots.add(symbol)
             if len(roots) == before:
                 break
-        for symbol, members_by_name in fields.items():
-            cls = self.mod.classes[self.class_ids[symbol]]
-            for name, ty in members_by_name.items():
+        # Private structs are traversed only when reachable from an exported
+        # value. They never become native Python types or appear in stubs.
+        pending = list(self.class_ids)
+        visited = set()
+        while pending:
+            symbol = pending.pop()
+            if symbol in visited:
+                continue
+            visited.add(symbol)
+            if symbol in self.class_ids:
+                references = self.mod.classes[self.class_ids[symbol]].references
+            else:
+                references = self.mod.types[self.resolve(symbol)].references
+            for name, ty in fields.get(symbol, {}).items():
+                if re.search(r"\bpy\.Buffer\b", ty):
+                    raise FibrinError(
+                        f"cannot retain {symbol}.{name}: py.Buffer is a temporary view"
+                    )
                 try:
                     index = self.resolve(ty)
                 except FibrinError as exc:
                     raise FibrinError(f"cannot retain {symbol}.{name}: {exc}") from exc
-                cls.references.append(TracedField(name, index))
-        # Children are interned before their parent type. Class references
-        # have already been resolved above, independent of declaration order.
+                references.append(TracedField(name, index))
+                for candidate in re.findall(r"(?:\w+\.)*\w+", ty):
+                    if self.local(candidate) in self.private_types:
+                        pending.append(self.local(candidate))
+        # Unlike the success branch of a Result, its error is normally only
+        # formatted as an exception. Resolve it for retention if it owns handles.
         for t in self.mod.types:
-            t.traced = (
-                t.blood in roots
-                or t.failure == "py.Error"
-                or any(self.mod.types[i].traced for i in t.children)
+            if t.kind == "Result" and any(
+                self.local(name) in roots for name in re.findall(r"(?:\w+\.)*\w+", t.failure)
+            ):
+                t.children.append(self.resolve(t.failure))
+        # Both branches can refer to types declared later in the module.
+        # Check their names against the already-computed transitive closure.
+        for t in self.mod.types:
+            t.traced = any(
+                self.local(name) in roots and name != "py.Buffer"
+                for name in re.findall(r"(?:\w+\.)*\w+", t.blood)
             )
             t.fallible = t.kind == "Result" or any(self.mod.types[i].fallible for i in t.children)
 
@@ -774,6 +810,8 @@ class Interface:
     def load(self, items: list[dict[str, Any]]) -> Module:
         pending = []
         for item in items:
+            if item.get("private"):
+                continue
             try:
                 doc, opts = directives(item.get("doc", ""))
                 if opts.get("skip"):
@@ -807,11 +845,27 @@ class Interface:
         for (_, name), modes in self.properties.items():
             if "get" not in modes:
                 raise FibrinError(f"setter {name!r} needs a getter")
-        structs = {
-            item["name"].split(".")[-1]: item.get("member_docs", [])
-            for item, _, _ in pending
-            if item["kind"] == "struct" and item["name"].split(".")[-1] in self.class_ids
-        }
+        structs = {}
+        for item in items:
+            if item["kind"] not in ("struct", "enum"):
+                continue
+            symbol = item["name"].split(".")[-1]
+            members = item.get("member_docs", [])
+            if item["kind"] == "struct":
+                structs[symbol] = members
+                if symbol not in self.class_ids:
+                    self.private_types[symbol] = []
+            elif symbol not in self.class_ids:
+                variants: list[HiddenVariant] = []
+                fields = []
+                for member in members:
+                    names, args = _payload(member)
+                    keys = names or [str(i) for i in range(len(args))]
+                    variants.append(HiddenVariant(member["name"], keys, bool(names)))
+                    for key, ty in zip(keys, args, strict=True):
+                        fields.append({"name": f"{member['name']}.{key}", "ty": ty})
+                structs[symbol] = fields
+                self.private_types[symbol] = variants
         self.trace_fields(structs)
         if not (self.mod.functions or self.mod.classes or self.mod.exceptions):
             raise FibrinError(f"no public bindings found in namespace {self.mod.namespace}")

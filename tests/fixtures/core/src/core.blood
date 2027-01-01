@@ -28,6 +28,17 @@ pub fn dictionary(items: Map<str, Vec<i64>>) -> Map<str, Vec<i64>> {
 
 pub fn unique(values: Set<str>) -> Set<str> { values.clone() }
 
+pub fn strings(values: Vec<str>) -> Vec<str> { values.clone() }
+pub fn lookup(values: Map<i64, i64>) -> Map<i64, i64> { values.clone() }
+
+pub struct WithSelf { r#self: i64 }
+
+/// @py(signature="(self, _self)")
+pub fn WithSelf.sum(w: WithSelf, a: i64, b: i64) -> i64 { w.r#self + a + b }
+
+/// @py(classmethod, signature="(cls, type)")
+pub fn WithSelf.build(_class: py.Object, a: i64, b: i64) -> WithSelf { WithSelf { r#self: a + b } }
+
 /// @py(signature="(first, *rest, scale=2, **named)")
 pub fn collect(first: i64, rest: Vec<i64>, scale: i64, named: Map<str, i64>) -> i64 {
     let n = first
@@ -101,6 +112,17 @@ pub fn Counter.zero() -> Counter { Counter.new(0) }
 
 /// @py(classmethod, nogil)
 pub fn Counter.owner(cls: py.Object) -> py.Object { cls }
+
+/// @py(classmethod, asyncio)
+pub fn Counter.async_owner(cls: py.Object, value: i64 = 0) -> (py.Object, i64) {
+    (cls, value)
+}
+
+/// @py(asyncio, nogil)
+pub fn Counter.async_add(c: Counter, by: i64) -> i64 { c.value + by }
+
+/// @py(staticmethod, asyncio)
+pub fn Counter.async_zero() -> Counter { Counter.zero() }
 
 /// @py(frozen)
 pub struct Point { x: f64, y: f64 }

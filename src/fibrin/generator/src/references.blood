@@ -13,13 +13,24 @@ priv fn trace_value(m: Module, index: u64, expr: str) -> str {
 
 priv fn trace_container(m: Module, t: Type, mut out: str) {
     let children = t.children
-    if t.kind == "Option" || t.kind == "Result" {
+    if !t.variants.is_empty() {
+        out.push("    match v {\n")
+        for arm in t.variants {
+            trace_arm(m, arm.name, arm.members, arm.named, t.references, mut out)
+        }
+        out.push("    }\n")
+    } else if t.kind == "private" {
+        for field in t.references {
+            let value = trace_value(m, field.ty, "v.r#${field.name}")
+            out.push("    $value\n")
+        }
+    } else if t.kind == "Option" || t.kind == "Result" {
         let tag = if t.kind == "Option" { "Some" } else { "Ok" }
         if m.types[children[0]].traced {
             out.push("    if v is .$tag(item) { ${trace_value(m, children[0], "item")} }\n")
         }
-        if t.failure == "py.Error" {
-            out.push("    if v is .Err(e) { if e.value() is .Some(obj) { refs.keep(obj) } }\n")
+        if children.len() == 2 && m.types[children[1]].traced {
+            out.push("    if v is .Err(e) { ${trace_value(m, children[1], "e")} }\n")
         }
     } else if t.kind == "Vec" || t.kind == "Set" {
         let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
@@ -40,24 +51,28 @@ priv fn trace_container(m: Module, t: Type, mut out: str) {
     }
 }
 
+priv fn trace_arm(m: Module, name: str, members: Vec<str>, named: bool, refs: Vec<TracedField>, mut out: str) {
+    let bindings: Vec<str> = []
+    let visit = ""
+    for i in 0..members.len() {
+        let key = "$name.${members[i]}"
+        let binding = "_"
+        for field in refs {
+            if field.name == key {
+                binding = "item$i"
+                visit.push("            ${trace_value(m, field.ty, binding)}\n")
+            }
+        }
+        bindings.push(binding)
+    }
+    out.push("        ${pattern(name, members, named, bindings)} => {\n$visit        },\n")
+}
+
 priv fn trace_union(m: Module, tag: u64, mut out: str) {
     out.push("    match v {\n")
     for cls in m.classes {
         if cls.parent != tag.to_i64() { continue }
-        let bindings: Vec<str> = []
-        let visit = ""
-        for i in 0..cls.members.len() {
-            let key = "${cls.variant}.${cls.members[i]}"
-            let binding = "_"
-            for field in m.classes[tag].references {
-                if field.name == key {
-                    binding = "item$i"
-                    visit.push("            ${trace_value(m, field.ty, binding)}\n")
-                }
-            }
-            bindings.push(binding)
-        }
-        out.push("        ${variant_pattern(cls, bindings)} => {\n$visit        },\n")
+        trace_arm(m, cls.variant, cls.members, cls.named, m.classes[tag].references, mut out)
     }
     out.push("    }\n")
 }

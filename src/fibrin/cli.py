@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import os
 import shutil
 import subprocess
@@ -239,7 +238,6 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         with build_dir(project, **build_opts) as build:
             spec = build.generate()
             stubs = build.work / "interface.pyi"
-            ast.parse(stubs.read_text(encoding="utf-8"))
             build.blood("check")
             if cmd == "check":
                 print(f"Checked {spec.name} ({len(spec.functions)} bindings)")

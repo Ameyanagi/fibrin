@@ -1,5 +1,10 @@
 namespace py
 
+/// Iterate over the keys of a dict or collections.abc.Mapping.
+pub fn Object.keys_iter(o: Object) -> Object needs { Python } fails { Error } {
+    checked(Python.mapping_keys(o.id))?
+}
+
 /// Import any installed module in the current interpreter.
 pub fn import_module(name: str) -> Object needs { Python } fails { Error } {
     checked(Python.import_name(name))?
@@ -35,7 +40,11 @@ pub fn Object.get(o: Object, key: Object) -> Object needs { Python } fails { Err
 }
 
 pub fn Object.at(o: Object, index: i64) -> Object needs { Python } fails { Error } {
-    o.get(int(index)?)?
+    checked(Python.item_at(o.id, index))?
+}
+
+pub fn Object.is_tuple(o: Object) -> bool needs { Python } fails { Error } {
+    flag(Python.is_tuple(o.id))?
 }
 
 pub fn Object.set(o: Object, key: Object, value: Object) needs { Python } fails { Error } {
@@ -69,11 +78,11 @@ pub fn Object.method_kw(o: Object, name: str, args: [Object], kwargs: Object) ->
 }
 
 pub fn Object.is_instance(o: Object, cls: Object) -> bool needs { Python } fails { Error } {
-    builtin("isinstance")?.call([o, cls])?.as_bool()?
+    flag(Python.is_instance(o.id, cls.id))?
 }
 
 pub fn Object.is_callable(o: Object) -> bool needs { Python } fails { Error } {
-    builtin("callable")?.call([o])?.as_bool()?
+    flag(Python.is_callable(o.id))?
 }
 
 @derive(Copy)

@@ -11,7 +11,7 @@ priv fn expect_calendar(o: Object, name: str) needs { Python } fails { Error } {
 }
 
 priv fn expect_naive(o: Object) needs { Python } fails { Error } {
-    if !o.getattr("tzinfo")?.is_none()? {
+    if !o.getattr("tzinfo")?.is_none()? && !o.method("utcoffset", [])?.is_none()? {
         fail value_error("expected a naive time, use std.time.Timestamp for an instant")
     }
     if o.getattr("fold")?.as_i64()? != 0 {

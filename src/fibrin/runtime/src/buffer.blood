@@ -13,6 +13,13 @@ pub fn Object.buffer(o: Object) -> Buffer needs { Python } fails { Error } {
     Buffer { view_id: id }
 }
 
+/// Keep this view through a checkpoint release, up to the end of this call.
+pub fn Buffer.pin(b: Buffer) -> Buffer needs { Python } fails { Error } {
+    let id = Python.pin(b.view_id)
+    if id == 0 { fail capture() }
+    Buffer { view_id: id }
+}
+
 priv fn info(b: Buffer, field: u64, dim: u64) -> u64 needs { Python } fails { Error } {
     let result = Python.buffer_info(b.view_id, field, dim)
     if result < 0 { fail capture() }

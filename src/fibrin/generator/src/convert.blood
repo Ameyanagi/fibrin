@@ -26,6 +26,16 @@ fn read_scalar(t: Type) -> str {
     "o.as_${t.kind}()?"
 }
 
+// Inner conversions rewind their scratch references after each item. Keep
+// only the leaves that actually store a Python handle in the Blood value.
+priv fn read_child(m: Module, index: u64, expr: str) -> str {
+    let kind = m.types[index].kind
+    if kind == "py.Object" { return "$expr.pin()?" }
+    if kind == "py.Error" { return "$expr.pin()?.as_error()?" }
+    if kind == "py.Buffer" { return "$expr.buffer()?.pin()?" }
+    "fibrin_read_$index($expr)?"
+}
+
 fn read_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let ty = t.blood
@@ -45,25 +55,35 @@ fn read_type(m: Module, t: Type) -> str {
         return body
     }
     if t.kind == "Option" {
-        return "if o.is_none()? { .None } else { .Some(fibrin_read_${children[0]}(o)?) }"
+        return "if o.is_none()? { .None } else { .Some(${read_child(m, children[0], "o")}) }"
     }
     if t.kind == "Vec" || t.kind == "Set" || t.kind == "Map" {
         let init = if t.kind == "Vec" { "[]" } else if t.kind == "Map" { "Map.new()" } else { "Set.new()" }
-        let body = "let out: $ty = $init\n    let it = o.iter()?\n"
+        let body = "let out: $ty = $init\n"
+        if t.kind == "Map" {
+            body.push("    let it = o.keys_iter()?\n")
+        } else {
+            if t.kind == "Vec" && m.types[children[0]].kind == "str" {
+                body.push("    if o.is_instance(py.builtin(\"str\")?)? { fail py.type_error(\"expected an iterable of strings, got str\") }\n")
+            }
+            body.push("    let it = o.iter()?\n")
+        }
+        body.push("    let mark = py.checkpoint()\n")
         body.push("    while true {\n        let .Some(item) = it.next()? else { break }\n")
-        let read = "fibrin_read_${children[0]}(item)?"
+        let read = read_child(m, children[0], "item")
         if t.kind == "Vec" { body.push("        out.push($read)\n") }
         else if t.kind == "Set" { body.push("        let _ = out.insert($read)\n") }
-        else { body.push("        out.insert($read, fibrin_read_${children[1]}(o.get(item)?)?)\n") }
+        else { body.push("        out.insert($read, ${read_child(m, children[1], "o.get(item)?")})\n") }
+        body.push("        mark.release()?\n")
         body.push("    }\n    out")
         return body
     }
     if t.kind == "tuple" {
         let n = children.len()
-        let body = "if !o.is_instance(py.builtin(\"tuple\")?)? || o.len()? != $n { fail py.type_error(\"expected a tuple of length $n\") }\n    ("
+        let body = "if !o.is_tuple()? || o.len()? != $n { fail py.type_error(\"expected a tuple of length $n\") }\n    ("
         for i in 0..n {
             if i > 0 { body.push(", ") }
-            body.push("fibrin_read_${children[i]}(o.at($i)?)?")
+            body.push(read_child(m, children[i], "o.at($i)?"))
         }
         body.push(")")
         return body
@@ -124,17 +144,17 @@ fn write_type(m: Module, t: Type) -> str {
     }
     if t.kind == "Vec" || t.kind == "Set" {
         let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
-        let body = "let out = py.list([])?\n"
-        body.push("    for item in $items { out.append(${write_child(m, children[0], "item")})? }\n")
+        let body = "let out = py.list([])?\n    let mark = py.checkpoint()\n"
+        body.push("    for item in $items {\n        out.append(${write_child(m, children[0], "item")})?\n        mark.release()?\n    }\n")
         if t.kind == "Set" { body.push("    py.builtin(\"set\")?.call([out])?") } else { body.push("    out") }
         return body
     }
     if t.kind == "Map" {
-        let body = "let out = py.dict()?\n    for k in v.keys_view() {\n"
+        let body = "let out = py.dict()?\n    let mark = py.checkpoint()\n    for k in v.keys_view() {\n"
         body.push("        let .Some(item) = v.get_view(k) else { fail py.runtime_error(\"map key disappeared\") }\n")
         let key = write_child(m, children[0], "k")
         let value = write_child(m, children[1], "item")
-        body.push("        out.set($key, $value)?\n")
+        body.push("        out.set($key, $value)?\n        mark.release()?\n")
         body.push("    }\n    out")
         return body
     }

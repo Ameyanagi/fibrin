@@ -239,9 +239,19 @@ def test_thread_transfer(core):
 
 
 def test_asyncio(core):
+    class Sub(core.Counter):
+        pass
+
     async def exercise():
         assert await asyncio.gather(core.square(3), core.square(4)) == [9, 16]
         with pytest.raises(OverflowError):
             await core.square(2**62)
+        assert await core.Counter.async_owner(value=42) == (core.Counter, 42)
+        assert await Sub.async_owner() == (Sub, 0)
+        assert await Sub().async_owner(7) == (Sub, 7)
+        assert await Sub(4).async_add(by=3) == 7
+        assert (await Sub.async_zero()).value == 0
+        with pytest.raises(TypeError):
+            await Sub.async_owner("bad")
 
     asyncio.run(exercise())

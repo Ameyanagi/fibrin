@@ -19,11 +19,19 @@ fn parameters(m: Module, f: Function, typed: bool) -> str {
         else if f.kind == "classmethod" { "cls" } else { "" }
     } else {
         if f.ctor() { "" }
-        else if f.instance_method() { "$$self" }
-        else if f.kind == "classmethod" { "$$type" } else { "$$module" }
+        else if f.instance_method() { "self" }
+        else if f.kind == "classmethod" { "type" } else { "module" }
     }
     let need_slash = !implicit.is_empty()
-    if need_slash { append_arg(mut out, implicit) }
+    if need_slash {
+        loop {
+            let taken = for p in f.args { if p.name == implicit { break true } } else { false }
+            if !taken { break }
+            implicit = "_$implicit"
+        }
+        if !typed { out.push("$$") }
+        out.push(implicit)
+    }
     let saw_star = false
     let slot = typed && f.positional_slot()
     for p in f.args {

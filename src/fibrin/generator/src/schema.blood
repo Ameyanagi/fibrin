@@ -14,6 +14,8 @@ pub struct Type {
     traced: bool
     failure: str
     fallible: bool
+    references: Vec<TracedField>
+    variants: Vec<HiddenVariant>
 }
 
 @derive(std.Json)
@@ -47,6 +49,13 @@ pub struct Function {
 pub struct TracedField {
     name: str
     ty: u64
+}
+
+@derive(std.Json)
+pub struct HiddenVariant {
+    name: str
+    members: Vec<str>
+    named: bool
 }
 
 @derive(std.Json)

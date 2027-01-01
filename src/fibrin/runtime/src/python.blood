@@ -3,6 +3,9 @@ namespace py
 /// CPython access is explicit. Each operation receives a checked, call-local
 /// handle. No pointer or borrowed Python reference crosses into user code.
 pub extern service Python {
+    fn mark() -> u64 = "fb_mark"
+    fn rewind(mark: u64) -> i32 = "fb_rewind"
+    fn pin(o: u64) -> u64 = "fb_pin"
     fn none_ref() -> u64 = "fb_none"
     fn is_null(o: u64) -> i32 = "fb_is_none"
     fn boolean_ref(n: bool) -> u64 = "fb_bool"
@@ -25,12 +28,17 @@ pub extern service Python {
     fn attribute(o: u64, key: [u8]) -> u64 = "fb_getattr"
     fn assign_attribute(o: u64, key: [u8], v: u64) -> i32 = "fb_setattr"
     fn item(o: u64, key: u64) -> u64 = "fb_getitem"
+    fn item_at(o: u64, index: i64) -> u64 = "fb_item_at"
+    fn is_tuple(o: u64) -> i32 = "fb_is_tuple"
+    fn is_instance(o: u64, cls: u64) -> i32 = "fb_is_instance"
+    fn is_callable(o: u64) -> i32 = "fb_is_callable"
     fn assign_item(o: u64, key: u64, v: u64) -> i32 = "fb_setitem"
     fn invoke(o: u64, args: [u64], kwargs: u64) -> u64 = "fb_call"
     fn sequence(items: [u64], tuple: bool) -> u64 = "fb_sequence"
     fn dictionary() -> u64 = "fb_dict"
     fn append_item(o: u64, v: u64) -> i32 = "fb_append"
     fn iterator(o: u64) -> u64 = "fb_iter"
+    fn mapping_keys(o: u64) -> u64 = "fb_keys"
     fn advance(o: u64, mut out: u64) -> i32 = "fb_next"
     fn compare(a: u64, b: u64, op: i32) -> i32 = "fb_compare"
     fn capture() -> u64 = "fb_capture"
@@ -62,6 +70,25 @@ pub extern service Python {
 @derive(Copy)
 pub struct Object {
     priv id: u64
+}
+
+/// A point in this call's temporary reference table.
+@derive(Copy)
+pub struct Checkpoint { priv token: u64 }
+
+/// Mark the current end of the temporary reference table before a loop.
+pub fn checkpoint() -> Checkpoint needs { Python } {
+    Checkpoint { token: Python.mark() }
+}
+
+/// Release all unpinned temporaries created since this checkpoint.
+pub fn Checkpoint.release(mark: Checkpoint) needs { Python } fails { Error } {
+    check(Python.rewind(mark.token))?
+}
+
+/// Return a handle that survives checkpoint releases until this call ends.
+pub fn Object.pin(o: Object) -> Object needs { Python } fails { Error } {
+    checked(Python.pin(o.id))?
 }
 
 priv fn checked(id: u64) -> Object needs { Python } fails { Error } {

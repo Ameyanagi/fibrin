@@ -182,6 +182,38 @@ def test_explicit_mode_and_frozen_types():
         interface(record("@py(frozen)"), function("Sample.m", "(mut s: Sample)"))
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "priv struct Hidden { data: py.Buffer }",
+        "/// @py(skip)\npub struct Hidden { data: Vec<py.Buffer> }",
+        "priv enum Hidden { Empty, Entry { received: py.Buffer } }",
+    ],
+)
+def test_cannot_store_hidden_buffer(tmp_path, capsys, declaration):
+    project = create(tmp_path / "hidden_buffer")
+    (project / "src/lib.blood").write_text(
+        f"{declaration}\npub struct Sample {{ priv state: Result<i64, Hidden> }}\n"
+    )
+    assert cli.main(["check", str(project)]) == 1
+    assert "py.Buffer is a temporary view" in capsys.readouterr().err
+
+
+def test_receiver_parameter_collisions(core):
+    assert list(inspect.signature(core.WithSelf).parameters) == ["self"]
+    held = core.WithSelf(self=10)
+    assert held.self == 10
+    assert list(inspect.signature(held.sum).parameters) == ["self", "_self"]
+    assert list(inspect.signature(core.WithSelf.sum).parameters) == ["__self", "self", "_self"]
+    assert list(inspect.signature(core.WithSelf.build).parameters) == ["cls", "type"]
+    assert held.sum(self=1, _self=2) == 13
+    assert core.WithSelf.build(type=2, cls=4).self == 6
+
+
+def test_internal_namespace_is_not_exported(core):
+    assert not any(hasattr(core, name) for name in ("Helper", "helper", "N", "internal"))
+
+
 def test_record_diagnostics():
     with pytest.raises(FibrinError, match="automatic public-field constructor"):
         interface(record("@py(record)"), function("Sample.new", "(n: i64) -> Sample"))
