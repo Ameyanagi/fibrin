@@ -29,6 +29,15 @@ def _get(table: dict, key: str, default: Any, kind: type) -> Any:
     return value
 
 
+def _patterns(root: Path, table: dict, key: str) -> tuple[str, ...]:
+    patterns = _get(table, key, [], list)
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            raise FibrinError(f"{key} must contain glob strings")
+        contained(root, Path(pattern))
+    return tuple(patterns)
+
+
 def _check_metadata_paths(root: Path, data: dict) -> None:
     # pyproject-metadata reads the files while parsing. Check the path before
     # their contents could appear in the generated Python package metadata.
@@ -61,6 +70,7 @@ class Project:
     doc: str = ""
     gil_used: bool = False
     compatibility: str = "native"
+    native_inputs: tuple[str, ...] = ()
 
     @property
     def dist_name(self) -> str:
@@ -141,6 +151,7 @@ class Project:
             "gil-used",
             "compatibility",
             "manifest-path",
+            "native-inputs",
             "include",
             "doc",
         }
@@ -164,11 +175,10 @@ class Project:
                 raise FibrinError("manifest-path must point to a Blood package.blood file")
             if "source" not in table:
                 source = source_directory(manifest)
-        include = _get(table, "include", [], list)
-        for pattern in include:
-            if not isinstance(pattern, str) or not pattern:
-                raise FibrinError("include must contain glob strings")
-            contained(root, Path(pattern))
+        include = _patterns(root, table, "include")
+        native_inputs = _patterns(root, table, "native-inputs")
+        if native_inputs and manifest is None:
+            raise FibrinError("native-inputs requires manifest-path")
         toolchain = _get(table, "toolchain", TOOLCHAIN, str)
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", toolchain):
             raise FibrinError("toolchain must be a Blood version like 0.0.28")
@@ -190,10 +200,11 @@ class Project:
             _get(table, "explicit", False, bool),
             abi3,
             manifest,
-            tuple(include),
+            include,
             _get(table, "doc", metadata.description or "", str),
             _get(table, "gil-used", False, bool),
             validate_policy(_get(table, "compatibility", "native", str)),
+            native_inputs,
         )
 
 

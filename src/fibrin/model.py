@@ -238,18 +238,22 @@ def resolve_services(
 ) -> tuple[list[str], list[str]]:
     """Return additional requirements and providers for a checked entry point."""
     services = [name for name in needs if name != "py.Python"]
-    local = [name for name in services if _key(name).removeprefix(namespace + ".") in externs]
-    if set(services) - HOST_SERVICES - set(local):
+    external = [
+        name
+        for name in services
+        if (_key(name) if "." in name else f"{namespace}.{_key(name)}") in externs
+    ]
+    if set(services) - HOST_SERVICES - set(external):
         raise FibrinError(
             f"unsupported services {services}. Use py.Python, std.sys.Host services "
-            "or a local extern service"
+            "or an extern service declared in the package or its dependencies"
         )
     if services and not host:
         raise FibrinError(
             f"unsupported services {services} in a manifest-free project. "
             "Select a package.blood with manifest-path and grant its required caps"
         )
-    providers = (["std.sys.Host"] if set(services) & HOST_SERVICES else []) + local
+    providers = (["std.sys.Host"] if set(services) & HOST_SERVICES else []) + external
     return services, providers
 
 

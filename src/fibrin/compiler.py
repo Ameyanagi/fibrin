@@ -19,6 +19,7 @@ from .errors import FibrinError
 from .manifest import Layout, NativeLink
 from .model import Interface, Module
 from .project import TOOLCHAIN, Project, cache_dir
+from .signatures import parse_signature
 from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
 
 RUNTIME = ROOT / "runtime"
@@ -198,13 +199,45 @@ class Build:
             if entry["file"].startswith(user + "/") and entry["name"].startswith(p.namespace + ".")
         }
 
-    @property
+    @cached_property
     def externs(self) -> frozenset[str]:
-        return frozenset(
-            name.removeprefix(self.project.namespace + ".")
+        """Resolve only extern services named by a wrapper, including its dependencies."""
+        if not self.project.manifest:
+            return frozenset()
+        externs = {
+            name
             for name, entry in self.outline.items()
-            if entry["kind"] == "service" and "extern service " in entry.get("sig", "")
-        )
+            if entry["kind"] == "service" and "extern service " in entry["sig"]
+        }
+        # The wrapper outline is file-scoped. Ask the same checked index about
+        # qualified services without loading a potentially huge dependency API.
+        names: set[str] = set()
+        for entry in self.outline.values():
+            if entry["kind"] != "fn" or "needs" not in entry["sig"]:
+                continue
+            try:
+                needs = parse_signature(entry["sig"]).needs
+            except FibrinError:
+                # Blood-only helpers may have generic signatures. Interface
+                # validates every function selected for export separately.
+                continue
+            names.update(
+                name
+                for name in needs
+                if "." in name and not name.startswith(("std.", "py.")) and name not in externs
+            )
+        for batch in _symbol_batches(sorted(names)):
+            rows = json.loads(self.blood("--json", "map", *batch, "--outline", "--all", quiet=True))
+            if not isinstance(rows, list):
+                raise FibrinError("the Blood compiler truncated the service interface")
+            externs.update(
+                row["name"]
+                for row in rows
+                if row["name"] in names
+                and row["kind"] == "service"
+                and "extern service " in row["sig"]
+            )
+        return frozenset(externs)
 
     def interface(self) -> Module:
         p = self.project

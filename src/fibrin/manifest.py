@@ -187,6 +187,22 @@ class Layout:
         lock = base / "package.lock"
         if lock.is_file():
             sources.add(contained(root, lock.relative_to(root)))
+        # C sources may #include a second translation fragment or #embed
+        # binary data. Stage those inputs without compiling them separately.
+        for pattern in project.native_inputs:
+            matches = {
+                contained(root, path.relative_to(root))
+                for path in root.glob(pattern)
+                if not ignored(path.relative_to(root), source=True) and path.is_file()
+            }
+            if not matches:
+                raise FibrinError(f"native-inputs pattern {pattern!r} matched no files")
+            if any(path.suffix == ".blood" for path in matches):
+                raise FibrinError(
+                    f"native-inputs pattern {pattern!r} matched Blood sources. "
+                    "Select only the auxiliary files used by native code"
+                )
+            sources.update(matches)
         primary = Path("src")
         for manifest in sorted(members):
             options = _paths(

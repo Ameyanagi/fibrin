@@ -96,6 +96,7 @@ include = ["tests", "docs/*.md"]
 | `python-source` | Directory of Python packages. Defaults to `python`. |
 | `toolchain` | Blood toolchain version. |
 | `manifest-path` | Select a `package.blood` containing FFI permission for `fb_*` symbols. |
+| `native-inputs` | Extra project-relative file patterns to stage for native compilation and include in the source distribution. Requires `manifest-path`. |
 | `doc` | Override the extension module docstring. |
 | `explicit = true` | Export only declarations marked with `/// @py` or `/// @py(...)`. |
 | `gil-used = true` | Request the GIL if a native dependency relies on it. |
@@ -138,7 +139,13 @@ pub fn byte_count(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError
 }
 ```
 
-Fibrin supplies the requested services from `std.sys.Host`. Blood checks the package's capabilities. Functions may also use `py.Python` when they stay attached, or an `extern service` declared in the same namespace. List its symbols and C sources in `ffi`. Fibrin stages package-relative `c_sources`, adjacent `.h` files and headers (`.h` and `.inc`) in relative `include_dirs`.
+Fibrin supplies the requested services from `std.sys.Host`. Blood checks the package's capabilities. Functions may also use `py.Python` when they stay attached, or an `extern service` declared locally or by a dependency. List the native symbols and C sources in the declaring package's `ffi`. Fibrin stages package-relative `c_sources`, adjacent `.h` files and headers (`.h` and `.inc`) in relative `include_dirs`.
+
+For example, if a dependency named `renderer` exposes `pub extern service Host`, give that dependency `allow_ffi: true` and name `renderer.Host` in your wrapper's `needs` clause. Fibrin checks the service declaration in the compiler index and supplies it at the generated entry point. A wrapper can combine this with `std.sys.Fs` when saving a frame to disk. The manifest must also grant the capabilities required by the dependency.
+
+Use `native-inputs = ["native/shaders/**/*.inc", "native/window/detail.c"]` when a C file embeds data or includes an implementation file that sits outside the declared header directories. Fibrin copies each match to the same relative path in the build workspace. Each pattern must match at least one file and exclude `.blood` sources. Only `c_sources` selects translation units to compile, so including `detail.c` this way avoids duplicate definitions. Use `include` for files that only need to ship in the source archive.
+
+On Linux, compile native C dependencies with `-fPIC` in the appropriate `c_flags`. When the executable relies on optional libraries supplied by its linker, declare required extension libraries explicitly in `libs`. Test the wheel by importing it outside the source tree so the dynamic loader can detect missing symbols.
 
 For example, a C source file using zlib can declare `common: Link { c_sources: ["native/codec.c"], libs: ["z"] }` inside `Ffi`. Blood compiles the C source into its archive. Fibrin passes the selected workspace packages' required libraries, search directories, platform frameworks and native linker flags to the final link. Declare platform-specific dependencies in `linux` or `macos`. Provide system libraries on the build host. For a package-local `libs: ["codec"]` and `lib_dirs: ["vendor"]`, the source distribution includes `vendor/libcodec.a` if present. Prebuilt archives must match the target platform and be suitable for linking into a shared object.
 

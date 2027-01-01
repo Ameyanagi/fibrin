@@ -94,6 +94,22 @@ pub fn read(path: str) -> py.Object needs { py.Python, std.sys.Fs } fails { py.E
 
 
 def test_workspace_round_trip(workspace, tmp_path):
+    # The implementation fragment is included by plus.c and must not be
+    # separately compiled. The selected data file is an opaque build input.
+    config = workspace / "pyproject.toml"
+    config.write_text(
+        config.read_text() + 'native-inputs = ["native/detail/*.c", "native/detail/table.bin"]\n'
+    )
+    detail = workspace / "native/detail"
+    detail.mkdir()
+    (detail / "bonus.c").write_text("int amount(void) { return PLUS; }\n")
+    (detail / "table.bin").write_bytes(bytes(range(256)))
+    source_c = workspace / "native/plus.c"
+    source_c.write_text(
+        source_c.read_text()
+        .replace("int64_t c_plus", '#include "detail/bonus.c"\nint64_t c_plus')
+        .replace("n + PLUS", "n + amount()")
+    )
     project = Project.load(workspace)
     assert project.source == workspace / "native/code"
     original = {p.relative_to(workspace) for p in workspace.rglob("*") if p.is_file()}
@@ -159,6 +175,62 @@ def test_capabilities_are_checked_by_blood(workspace):
         build.blood("check")
 
 
+def test_dependency_non_extern_service_requires_a_provider(workspace):
+    (workspace / "libs/sums/src/host.blood").write_text(
+        "namespace sums\npub service Host { fn bonus(x: i64) -> i64 }\n"
+    )
+    (workspace / "native/code/render.blood").write_text(
+        "namespace caller\n"
+        "pub fn combined(x: i64) -> i64 needs { sums.Host } { sums.Host.bonus(x) }\n"
+    )
+    with (
+        build_dir(Project.load(workspace), offline=True) as build,
+        pytest.raises(FibrinError, match="unsupported services.*sums.Host"),
+    ):
+        build.generate()
+
+
+def test_dependency_extern_services(workspace):
+    package = workspace / "native/package.blood"
+    package.write_text(
+        package.read_text().replace('name: "sums",', 'name: "sums", allow_ffi: true,')
+    )
+    dep = workspace / "libs/sums"
+    (dep / "package.blood").write_text(
+        'Package { name: "sums", version: "0.1.0", caps: [], '
+        'ffi: Ffi { symbols: ["c_bonus"], common: Link { c_sources: ["bonus.c"] } } }\n'
+    )
+    (dep / "bonus.c").write_text(
+        "#include <stdint.h>\nint64_t c_bonus(int64_t value) { return value + 5; }\n"
+    )
+    (dep / "src/host.blood").write_text(
+        'namespace sums\npub shareable extern service Host { fn bonus(x: i64) -> i64 = "c_bonus" }\n'
+    )
+    (workspace / "native/code/render.blood").write_text(
+        """\
+namespace caller
+/// @py(nogil)
+pub fn combined(x: i64) -> i64 needs { Plus, sums.Host } {
+    sums.Host.bonus(Plus.inc(x))
+}
+"""
+    )
+    with build_dir(Project.load(workspace), offline=True, release=False) as build:
+        out = build.compile(Target.detect())
+        assert build.externs == {"caller.Plus", "sums.Host"}
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); import caller; "
+                "assert caller.combined(35) == 42",
+                str(out.extension.parent),
+            ],
+            check=True,
+        )
+
+
 @pytest.mark.parametrize(
     "file", ["package.lock", "native/plus.c", "native/include/plus.h", "libs/sums/src/sums.blood"]
 )
@@ -179,6 +251,24 @@ def test_require_workspace_membership(workspace):
         Layout.resolve(Project.load(workspace))
     manifest.write_text('Workspace { members: ["../other"] }')
     with pytest.raises(FibrinError, match="project-relative"):
+        Layout.resolve(Project.load(workspace))
+
+
+def test_native_input_globs(workspace, tmp_path):
+    config = workspace / "pyproject.toml"
+    config.write_text(config.read_text() + 'native-inputs = ["native/data/*.bin"]\n')
+    project = Project.load(workspace)
+    with pytest.raises(FibrinError, match="matched no files"):
+        Layout.resolve(project)
+    outside = tmp_path / "private.bin"
+    outside.write_bytes(b"private")
+    directory = workspace / "native/data"
+    directory.mkdir()
+    (directory / "table.bin").symlink_to(outside)
+    with pytest.raises(FibrinError, match="leaves the project"):
+        Layout.resolve(project)
+    config.write_text(config.read_text().replace("native/data/*.bin", "native/code/*"))
+    with pytest.raises(FibrinError, match="matched Blood sources"):
         Layout.resolve(Project.load(workspace))
 
 
