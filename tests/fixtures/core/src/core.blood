@@ -68,6 +68,13 @@ pub fn call_named(obj: py.Object, name: str, args: Vec<py.Object>, kwargs: Optio
     }
 }
 
+pub fn take_attribute(obj: py.Object, name: str, value: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    obj.setattr(name, value)?
+    let result = obj.getattr(name)?
+    obj.delattr(name)?
+    result
+}
+
 pub fn sequences(args: Vec<py.Object>) -> (py.Object, py.Object) needs { py.Python } fails { py.Error } {
     (py.list(args)?, py.tuple(args)?)
 }

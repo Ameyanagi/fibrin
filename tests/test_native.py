@@ -59,6 +59,27 @@ def test_method_descriptors(core):
         core.call_named(Target(), "fails", [])
 
 
+def test_dynamic_names_and_replaced_methods(core):
+    class Target:
+        pass
+
+    target = Target()
+    names = ["", "a\0b", "☃", "x" * 64, "y" * 65, "a1b", "a2b"]
+    for name in names:
+        value = object()
+        assert core.take_attribute(target, name, value) is value
+        assert not hasattr(target, name)
+        setattr(target, name, lambda key=name: key)
+    for name in names * 2:
+        assert core.call_named(target, name, []) == name
+    target.a1b = lambda: 42
+    assert core.call_named(target, "a1b", []) == 42
+    ref = weakref.ref(target)
+    del target
+    gc.collect()
+    assert ref() is None
+
+
 def test_binding(core):
     assert core.add(4) == 5
     assert core.add(3, right=6) == 9

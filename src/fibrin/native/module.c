@@ -210,6 +210,10 @@ void fb_module_free(void *module) {
     FbState *state = PyModule_GetState((PyObject *)module);
     if (state) {
         fb_module_clear((PyObject *)module);
+        /* Exact strings cannot participate in cycles. Keep the mutable
+         * cache out of GC traversal and release it once at module teardown. */
+        for (size_t i = 0; i < FB_NAME_SLOTS; i++)
+            Py_CLEAR(state->names[i]);
         for (size_t i = 0; i < state->count; i++) {
             FbType *cls = &state->types[i];
             if (cls->pool && cls->drop) cls->drop(cls->pool, 0);

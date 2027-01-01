@@ -146,6 +146,24 @@ def test_free_threaded_import(core):
         assert not sys._is_gil_enabled()
 
 
+def test_concurrent_method_name_collisions(core):
+    class Target:
+        def __getattr__(self, key):
+            return lambda: key
+
+    target = Target()
+    barrier = threading.Barrier(4)
+
+    def worker(index):
+        name = f"method_{index}_name"
+        barrier.wait(timeout=10)
+        for _ in range(1000):
+            assert core.call_named(target, name, []) == name
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(worker, range(4)))
+
+
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="requires concurrent.interpreters")
 def test_interpreter_local_types_and_exceptions(core):
     from concurrent import interpreters

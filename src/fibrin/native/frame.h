@@ -106,10 +106,12 @@ typedef struct {
     int parent;
 } FbType;
 
+#define FB_NAME_SLOTS 8
 typedef struct {
     FbType *types;
     size_t count;
     PyObject *greenlet_name;
+    PyObject *names[FB_NAME_SLOTS];
 } FbState;
 
 typedef struct {
