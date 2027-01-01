@@ -1,0 +1,124 @@
+namespace fibrin_gen
+
+// No Python calls or boxing between lending slices to Blood and returning
+// them. Scalar conversions happen in the C adapter on the attached thread.
+fn kernel_fallible(m: Module, f: Function) -> bool {
+    !f.failures.is_empty() || m.types[f.result].kind == "Result"
+}
+
+priv fn kernel_type(m: Module, f: Function) -> str {
+    let t = m.types[f.result]
+    if t.kind == "Result" { m.types[t.children[0]].blood.clone() } else { t.blood.clone() }
+}
+
+priv fn zero(ty: str) -> str {
+    if ty == "()" { "()" } else if ty == "bool" { "false" }
+    else if ty.starts_with("f") { "0.0" } else { "0" }
+}
+
+fn emit_borrowed_adapter(m: Module, f: Function, index: u64, mut out: str) {
+    let params = ""
+    let inputs = ""
+    let defaults = ""
+    let pass = ""
+    let fallible = kernel_fallible(m, f)
+    let ret = kernel_type(m, f)
+    for i in 0..f.args.len() {
+        let p = f.args[i]
+        let prefix = if p.mode == "mut" { "mut " } else { "" }
+        let ty = if p.view.is_empty() { m.types[p.ty].blood.clone() } else { "[${p.view}]" }
+        append_arg(mut params, "${prefix}a$i: $ty")
+        append_arg(mut pass, "${prefix}a$i")
+        if p.fallback.is_empty() {
+            append_arg(mut inputs, "${prefix}a$i: $ty")
+        } else {
+            append_arg(mut inputs, "have$i: bool, value$i: $ty")
+            defaults.push("    let a$i: $ty = if have$i { value$i } else { ${p.fallback} }\n")
+        }
+    }
+    let call = checked_call(m, f)
+    if fallible {
+        out.push("\npriv fn fibrin_kernel_$index($params) -> $ret fails { py.Error } {\n")
+        let t = m.types[f.result]
+        if t.kind == "Result" {
+            if t.failure != "py.Error" { out.push("    let kind = \"${f.error}\"\n") }
+            out.push("    match $call { .Ok(value) => value, .Err(e) => ${result_error(m, t)} }\n")
+        } else { out.push("    $call\n") }
+        out.push("}\n")
+        append_arg(mut inputs, "mut error: u64")
+    }
+    out.push("\n@export(\"fb_export_$index\")\npub fn fibrin_export_$index($inputs) -> $ret {\n$defaults")
+    if fallible {
+        out.push("    let result = try fibrin_kernel_$index($pass)\n")
+        out.push("    match move result {\n        .Ok(value) => value,\n")
+        out.push("        .Err(e) => { error = py.save_error(move e); ${zero(ret)} },\n    }\n")
+    } else { out.push("    $call\n") }
+    out.push("}\n")
+}
+
+priv fn format_code(ty: str) -> str {
+    match ty {
+        "i8" => "i1", "i16" => "i2", "i32" => "i4", "i64" => "i8",
+        "u8" => "u1", "u16" => "u2", "u32" => "u4", "u64" => "u8",
+        "f32" => "f4", "f64" => "f8", _ => "b1",
+    }
+}
+
+priv fn c_scalar(ty: str) -> str {
+    if ty == "bool" { return "bool" }
+    if ty == "f64" { return "double" }
+    if ty == "f32" { return "float" }
+    let prefix = if ty.starts_with("u") { "u" } else { "" }
+    "${prefix}int${ty[1..]}_t"
+}
+
+priv fn box_scalar(ty: str) -> str {
+    if ty == "()" { return "Py_NewRef(Py_None)" }
+    if ty == "bool" { return "PyBool_FromLong(result)" }
+    if ty.starts_with("i") { return "PyLong_FromLongLong(result)" }
+    if ty.starts_with("u") { return "PyLong_FromUnsignedLongLong(result)" }
+    "PyFloat_FromDouble(result)"
+}
+
+fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
+    let ret = kernel_type(m, f)
+    let args = ""
+    let views = 0u64
+    for p in f.args { if !p.view.is_empty() { views += 1 } }
+    out.push("static FbRef borrow_$index(void) {\n    FbSpan views[$views];\n")
+    let j = 0u64
+    for i in 0..f.args.len() {
+        let p = f.args[i]
+        if !p.view.is_empty() {
+            let dtype = format_code(p.view)
+            let write = p.mode == "mut"
+            out.push("    if (fb_lend(views, $j, $i, \"$dtype\", _Alignof(${c_scalar(p.view)}), $write) < 0) return 0;\n")
+            append_arg(mut args, "views[$j].data, views[$j].count")
+            j += 1
+        } else {
+            let ty = m.types[p.ty].blood
+            let code = format_code(ty)
+            let have = ""
+            if !p.fallback.is_empty() {
+                out.push("    bool have$i = fb_provided($i);\n")
+                append_arg(mut args, "have$i")
+                have = "have$i && "
+            }
+            out.push("    FbNumber a$i = {0};\n")
+            out.push("    if (${have}fb_number($i, \"$code\", &a$i) < 0) return 0;\n")
+            append_arg(mut args, "(${c_scalar(ty)})a$i.${code[0..1]}")
+        }
+    }
+    let fallible = kernel_fallible(m, f)
+    if fallible {
+        out.push("    uint64_t error = 0;\n")
+        append_arg(mut args, "&error")
+    }
+    if f.nogil { out.push("    fb_detach();\n") }
+    let assign = if ret == "()" { "" } else { "${c_scalar(ret)} result = " }
+    out.push("    ${assign}fb_export_$index($args);\n")
+    if f.nogil { out.push("    fb_attach();\n") }
+    out.push("    if (fibrin_last_trap_code()) return 0;\n")
+    if fallible { out.push("    if (error) return fb_kernel_raise(error);\n") }
+    out.push("    return fb_keep(${box_scalar(ret)});\n}\n")
+}

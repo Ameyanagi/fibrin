@@ -49,6 +49,7 @@ class Param:
     mode: str
     fallback: str
     display: str
+    view: str = ""
 
 
 @dataclass
@@ -66,6 +67,7 @@ class Function:
     nogil: bool = False
     asyncio: bool = False
     show_error: bool = False
+    borrow: bool = False
 
 
 @dataclass
@@ -165,6 +167,9 @@ _ARRAY_DTYPES = {
     "py.Complex": "complex128",
     "bool": "bool_",
 }
+
+_SLICE_ELEMENTS = _ARRAY_DTYPES.keys() - {"py.Complex", "bool"}
+_KERNEL_SCALARS = _SLICE_ELEMENTS | {"bool"}
 
 _PARAM_KIND = {
     inspect.Parameter.POSITIONAL_ONLY: "pos",
@@ -468,11 +473,26 @@ class Interface:
 
         result = []
         for p, param in zip(raw, params, strict=True):
-            if p.mode == "mut":
+            view = ""
+            if opts.get("borrow"):
+                ty_name = self.local(p.ty)
+                if ty_name.startswith("[") and ty_name.endswith("]"):
+                    view = ty_name[1:-1]
+                    if view not in _SLICE_ELEMENTS or p.mode == "move":
+                        raise FibrinError(
+                            "borrow requires slices of fixed-width integers or floats"
+                        )
+                    if p.default or param.default is not MISSING:
+                        raise FibrinError("a borrowed slice cannot have a default")
+                elif ty_name not in _KERNEL_SCALARS:
+                    raise FibrinError("borrow accepts numeric slices and scalar arguments only")
+                if _PARAM_KIND[param.kind] in ("args", "kwargs"):
+                    raise FibrinError("borrow cannot be used with a variadic signature")
+            if p.mode == "mut" and not view:
                 raise FibrinError(
-                    "only the class receiver may be mut. Use py.Buffer for writable bytes"
+                    "only the class receiver may be mut. Use py.Buffer or @py(borrow) with a numeric slice"
                 )
-            ty = self.resolve(p.ty, read=True)
+            ty = self.resolve(p.ty, read=not opts.get("borrow"))
             resolved = self.mod.types[ty]
             param_kind = _PARAM_KIND[param.kind]
             if param_kind == "args" and resolved.kind not in ("Vec", "py.Object"):
@@ -490,7 +510,7 @@ class Interface:
                 if param.default is MISSING
                 else ("..." if param.default is Ellipsis else ascii(param.default))
             )
-            result.append(Param(param.name, ty, param_kind, p.mode, fallback, display))
+            result.append(Param(param.name, ty, param_kind, p.mode, fallback, display, view))
         return result
 
     def add_property(self, fn: Function) -> None:
@@ -703,7 +723,7 @@ class Interface:
     def add_function(self, item: dict, doc: str, opts: dict) -> None:
         validate_options(
             opts,
-            "nogil asyncio kw_only init constructor staticmethod classmethod show_error",
+            "nogil asyncio kw_only init constructor staticmethod classmethod show_error borrow",
             "signature error",
             "getter setter",
         )
@@ -811,6 +831,19 @@ class Interface:
         if (opts.get("getter") or opts.get("setter")) and kind not in ("get", "set"):
             raise FibrinError("a property needs an instance receiver")
         args = self.parameters(sig.params, opts)
+        result = self.resolve(sig.result, write=True)
+        if opts.get("borrow"):
+            if kind not in ("function", "static") or opts.get("asyncio") or sig.needs:
+                raise FibrinError(
+                    "borrow requires a synchronous, service-free function or static method"
+                )
+            if not any(p.view for p in args):
+                raise FibrinError("borrow requires at least one numeric slice")
+            value = self.mod.types[result]
+            if value.kind == "Result":
+                value = self.mod.types[value.children[0]]
+            if value.kind not in _KERNEL_SCALARS | {"()"}:
+                raise FibrinError("borrow requires a scalar or unit result")
         failures = [self.local(e) for e in sig.failures]
         unmapped = set(failures) - {e.symbol for e in self.mod.exceptions} - {"py.Error"}
         if unmapped and "py.Error" in failures:
@@ -833,7 +866,7 @@ class Interface:
             name,
             kind,
             args,
-            self.resolve(sig.result, write=True),
+            result,
             owner,
             receiver,
             failures,
@@ -842,6 +875,7 @@ class Interface:
             opts.get("nogil", False),
             opts.get("asyncio", False),
             opts.get("show_error", False),
+            opts.get("borrow", False),
         )
         if kind in ("get", "set"):
             self.add_property(fn)

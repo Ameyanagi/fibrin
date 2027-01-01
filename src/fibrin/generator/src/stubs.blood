@@ -18,6 +18,7 @@ fn input_hint(m: Module, index: u64) -> str {
 }
 
 fn param_hint(m: Module, p: Param) -> str {
+    if !p.view.is_empty() { return "_Buffer" }
     let t = m.types[p.ty]
     if p.kind == "args" || p.kind == "kwargs" {
         if t.children.is_empty() { return "Any" }
@@ -170,6 +171,7 @@ fn stub(m: Module) -> str {
     let arrays = false
     let buffers = false
     let collections = false
+    for f in m.functions { if f.borrow { buffers = true } }
     for t in m.types {
         if t.kind.starts_with("std.time.") { calendar = true }
         if t.kind == "std.Uuid" { uuid = true }

@@ -26,6 +26,7 @@ pub struct Param {
     mode: str
     fallback: str
     display: str
+    view: str
 }
 
 @derive(std.Json)
@@ -43,6 +44,7 @@ pub struct Function {
     nogil: bool
     asyncio: bool
     show_error: bool
+    borrow: bool
 }
 
 @derive(std.Json)

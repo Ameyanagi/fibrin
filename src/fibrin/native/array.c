@@ -110,6 +110,36 @@ static int coordinates(const Py_buffer *v, const int64_t *input, size_t rank, Py
     return 0;
 }
 
+/* Each capsule stays in the call frame through fb_finish, including on
+ * traps. Validate every loan before the C adapter enters the Blood export. */
+int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
+            bool write) {
+    FbRef obj = fb_arg(arg);
+    FbRef ref = obj ? fb_buffer(obj, write) : 0;
+    Py_buffer *v = ref ? fb_view(ref, write) : NULL;
+    if (!v) return -1;
+    bool swap;
+    int64_t count = check_layout(v, dtype, &swap);
+    if (count < 0) return -1;
+    if (v->ndim != 1 || !PyBuffer_IsContiguous(v, 'C') || v->suboffsets ||
+        (v->itemsize != 1 && swap) || (count && (uintptr_t)v->buf % alignment)) {
+        PyErr_SetString(
+            PyExc_BufferError,
+            "borrow requires a one-dimensional, contiguous, aligned buffer in native byte order");
+        return -1;
+    }
+    for (size_t i = 0; count && i < index; i++) {
+        if (!spans[i].count || !(write || spans[i].writable)) continue;
+        uintptr_t a = (uintptr_t)v->buf, b = (uintptr_t)spans[i].data;
+        if (a <= b ? b - a < (size_t)v->len : a - b < spans[i].bytes) {
+            PyErr_SetString(PyExc_BufferError, "overlapping buffers with a writable argument");
+            return -1;
+        }
+    }
+    spans[index] = (FbSpan){v->buf, (size_t)count, (size_t)v->len, write};
+    return 0;
+}
+
 /* Use byte operations so even unaligned input is well-defined. For a
  * complex value, reverse each component separately. */
 static void reverse_bytes(uint8_t *data, size_t n, size_t width) {

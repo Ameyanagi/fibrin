@@ -37,6 +37,17 @@ static inline PyObject *fb_buffer_owner(PyObject *o) {
 
 typedef uint64_t FbRef;
 typedef struct {
+    void *data;
+    size_t count, bytes;
+    bool writable;
+} FbSpan;
+typedef union {
+    int64_t i;
+    uint64_t u;
+    double f;
+    bool b;
+} FbNumber;
+typedef struct {
     FbRef token;
     PyObject *value;
 } FbLocal;
@@ -118,6 +129,12 @@ FbRef fb_keep(PyObject *owned);
 PyObject *fb_lookup(FbRef ref);
 PyObject *fb_lookup_root(FbFrame *frame, FbRef ref);
 Py_buffer *fb_view(FbRef ref, bool writable);
+FbRef fb_arg(uint64_t i);
+bool fb_provided(uint64_t i);
+FbRef fb_buffer(FbRef ref, bool writable);
+int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
+            bool write);
+int fb_number(size_t arg, const char *dtype, FbNumber *out);
 void fb_detach(void);
 void fb_attach(void);
 #endif

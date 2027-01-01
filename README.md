@@ -153,7 +153,7 @@ pub fn scaled(move a: py.Array<f64>, by: f64) -> py.Array<f64> {
 }
 ```
 
-Use `py.Buffer` to change existing data. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
+Use `@py(borrow, nogil)` with a numeric slice for [zero-copy loops](docs/arrays.md#zero-copy-numeric-loops) on contiguous vectors. Use `py.Buffer` to change individual elements of a strided array. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
 
 ## Embed Python
 

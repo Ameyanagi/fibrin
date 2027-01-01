@@ -1,4 +1,6 @@
 #include "frame.h"
+#include <float.h>
+#include <math.h>
 
 /* Scalar and bulk conversions accept the same Python protocols. In
  * particular, integer conversion uses __index__ and rejects bool. */
@@ -30,6 +32,42 @@ static int read_u64(PyObject *o, uint64_t *out) {
 static int read_f64(PyObject *o, double *out) {
     *out = PyFloat_AsDouble(o);
     return *out == -1.0 && PyErr_Occurred() ? -1 : 0;
+}
+
+/* Convert scalars before passing any pointers into a service-free kernel.
+ * User-defined __index__ and __float__ can safely reenter Python here. */
+int fb_number(size_t arg, const char *dtype, FbNumber *out) {
+    if (!fb_provided(arg)) {
+        PyErr_SetString(PyExc_SystemError, "missing bound scalar");
+        return -1;
+    }
+    PyObject *o = fb_frame->args[arg];
+    int bits = (dtype[1] - '0') * 8;
+    switch (dtype[0]) {
+    case 'i':
+        if (read_i64(o, &out->i) < 0) return -1;
+        if (bits == 64 ||
+            (out->i >= -(INT64_C(1) << (bits - 1)) && out->i < (INT64_C(1) << (bits - 1))))
+            return 0;
+        break;
+    case 'u':
+        if (read_u64(o, &out->u) < 0) return -1;
+        if (bits == 64 || out->u < (UINT64_C(1) << bits)) return 0;
+        break;
+    case 'b':
+        if (!PyBool_Check(o)) {
+            PyErr_SetString(PyExc_TypeError, "expected bool");
+            return -1;
+        }
+        out->b = o == Py_True;
+        return 0;
+    case 'f':
+        if (read_f64(o, &out->f) < 0) return -1;
+        if (bits == 64 || !isfinite(out->f) || fabs(out->f) <= FLT_MAX) return 0;
+        break;
+    }
+    PyErr_Format(PyExc_OverflowError, "value outside %c%d range", dtype[0], bits);
+    return -1;
 }
 
 /* Only reserve from known builtins. Do not invoke user length hints or

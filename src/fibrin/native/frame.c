@@ -314,7 +314,9 @@ void fb_trap(void) {
 
 PyObject *fb_finish(FbFrame *f, FbRef result) {
     fb_attach();
-    fb_trap();
+    /* A C-side argument check can fail before this call ever enters
+     * Blood. In that case the thread's last trap belongs to an older call. */
+    if (!PyErr_Occurred()) fb_trap();
     PyObject *value = NULL;
     if (!PyErr_Occurred()) {
         if (result && f->used && f->objects[f->used - 1].token == result)

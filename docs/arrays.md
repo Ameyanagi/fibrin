@@ -5,6 +5,7 @@ Choose the interface by who owns the data.
 | Use case | Blood type | Behavior |
 | --- | --- | --- |
 | Read an array, keep the values or work without the GIL | `py.Array<T>` | Own a C-order snapshot of the input and its shape |
+| Run a numeric loop directly on contiguous storage | `@py(borrow)` and `[T]` or `mut [T]` | Lend the original one-dimensional storage to a synchronous function |
 | Inspect a layout or update a particular element in place | `py.Buffer` | Keep the export alive for the call. Use `get_at` or `set_at` with one signed index per axis |
 | Accept lists or third-party array protocols, allowing conversion | `py.Object` | Call `o.coerce_array<T>()?` to ask NumPy for the requested dtype |
 
@@ -47,6 +48,38 @@ The element type must match the buffer's format and width. Wrong dtypes raise `T
 | `py.Complex` | `complex128` |
 
 `a.len()` counts elements and `a.ndim()` counts axes. Use `a.values` for a flat loop, `a.get([row, col])?` and `a.set([row, col], value)?` for checked indexing. Negative indices count from the end of each axis. Use `py.Array.new(move shape, move values)?` to construct a result. Fibrin also validates the product of the dimensions before it allocates the Python result.
+
+## Zero-copy numeric loops
+
+Add `@py(borrow)` to a module function or static method when you want to operate on a contiguous vector in place. Without this directive, ordinary `[T]` parameters accept iterables and Fibrin owns a copy. A borrowed slice has no Python service and can also use `nogil`.
+
+```rust
+/// @py(borrow, nogil)
+pub fn scale_in_place(mut a: [f64], by: f64 = 2.0) {
+    for i in 0..a.len { a[i] *= by }
+}
+
+/// @py(borrow, nogil)
+pub fn dot(a: [f64], b: [f64]) -> f64 fails { py.Error } {
+    if a.len != b.len { fail py.value_error("different vector lengths") }
+    let result = 0.0f64
+    for i in 0..a.len { result += a[i] * b[i] }
+    result
+}
+```
+
+```python
+from array import array
+
+data = array("d", [1, 2, 3])
+scale_in_place(data)
+assert data.tolist() == [2, 4, 6]
+assert dot(data, data) == 56
+```
+
+Each slice needs an aligned, C-contiguous, one-dimensional buffer with matching native byte order. Fixed-width integers and `f32` or `f64` are supported. The remaining arguments and the result can be numeric scalars or booleans. A unit return, declared errors and `Result` work too. Functions must be synchronous and require no services. Conversion and Python exception handling take place outside the borrow.
+
+**Keep the storage stable for the whole call.** Readers may share a buffer. A `mut` slice requires exclusive access. Fibrin rejects overlapping arguments when either is writable. It cannot prevent access through another thread, a separate view or a native library. Synchronize those accesses, including on free-threaded Python. Writes are immediate and a failure does not roll them back. Use `py.Array<T>` when you need an independent copy.
 
 ## Working with existing storage
 

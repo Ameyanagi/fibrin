@@ -6,6 +6,22 @@ pub fn finish(result: Result<Object, Error>) -> u64 needs { Python } {
     match result { .Ok(v) => v.id, .Err(e) => e.raise() }
 }
 
+// A borrowed slice must be returned to its owner before raising an
+// exception can run Python code. Only the failure path needs a slot.
+pub fn save_error(move error: Error) -> u64 {
+    match std.hot.try_box_new(move error) {
+        .Ok(id) => id,
+        .Err(_) => std.u64.MAX,
+    }
+}
+
+pub fn raise_saved_error(id: u64) -> u64 needs { Python } {
+    if id != std.u64.MAX {
+        if std.hot.try_box_into_inner<Error>(id) is .Some(error) { return error.raise() }
+    }
+    runtime_error("could not retain Blood failure").raise()
+}
+
 pub fn arg(i: u64) -> Object needs { Python } fails { Error } {
     checked(Python.argument(i))?
 }

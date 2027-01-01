@@ -22,7 +22,9 @@ fn emit_call(m: Module, i: u64, mut out: str) {
         }
         out.push("};\n")
     }
-    out.push("static const FbCall call_$i = {${c_string(f.name)}, fb_export_$i, ${f.args.len()}, $params, $direct};\n")
+    if f.borrow { emit_borrowed_call(m, f, i, mut out) }
+    let entry = if f.borrow { "borrow_$i" } else { "fb_export_$i" }
+    out.push("static const FbCall call_$i = {${c_string(f.name)}, $entry, ${f.args.len()}, $params, $direct};\n")
     if f.kind == "const" || f.kind == "init" { return }
     if f.ctor() {
         out.push("static PyObject *new_$i(PyTypeObject *cls, PyObject *args, PyObject *kwargs) {\n")
