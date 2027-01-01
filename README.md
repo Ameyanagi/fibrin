@@ -50,7 +50,7 @@ For the exact example above, clone this repository, install it with `python -m p
 
 Use ordinary public functions in the configured namespace. Keep helpers private or attach `/// @py(skip)`. The optional directives are documentation comments understood by Fibrin. Blood still checks the original declarations.
 
-See the [type conversion table](docs/types.md) for collections, paths, UUIDs, dates and times, complex numbers, arbitrary-precision integers, slices, and Python objects.
+The [binding reference](docs/bindings.md) covers directives, signatures, module initialization and explicit exports. See the [type conversion table](docs/types.md) for collections, paths, UUIDs, dates and times, complex numbers, arbitrary-precision integers, slices, and Python objects.
 
 ```rust
 /// Raise an ordinary Python exception on invalid input.
