@@ -165,7 +165,7 @@ fibrin embed examples/embed.blood -o greet
 ./greet Ada
 ```
 
-The [program](examples/embed.blood) imports Python modules and calls functions from Blood. The executable links to the selected CPython installation, which must remain available on the host. Use `-i /path/to/venv/bin/python` to choose the interpreter.
+The [program](examples/embed.blood) imports Python modules and calls functions from Blood. Use `-i /path/to/venv/bin/python` to choose the interpreter. Fibrin prefers a shared CPython library and can use a complete static `libpython` archive when available. In both cases, the selected installation supplies the standard library and extension modules at runtime. Set `PYTHONSAFEPATH=1` to omit the script directory from Python's import path.
 
 ## Commands
 

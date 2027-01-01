@@ -42,10 +42,12 @@ def _literal(path: str) -> str:
 
 def _flags(target: Target) -> list[str]:
     config = target.config
-    dirs = [Path(x) for x in (config["LIBDIR"], config["LIBPL"]) if x]
+    dirs = [Path(x) for x in (config.get("build_dir"), config["LIBDIR"], config["LIBPL"]) if x]
     library = config["LDLIBRARY"] or ""
     flags = target.headers()
-    candidates = [directory / library for directory in dirs if library]
+    candidates = [
+        directory / library for directory in dirs if library and not library.endswith(".a")
+    ]
     if target.platform == "darwin":
         # python.org, Homebrew and setup-python place the framework in
         # different locations. Link the interpreter's actual versioned binary.
@@ -62,13 +64,28 @@ def _flags(target: Target) -> list[str]:
                     candidates.append(
                         Path(prefix) / f"{framework}.framework" / "Versions" / version / framework
                     )
-    for candidate in candidates:
-        if candidate.is_file():
-            flags.extend([str(candidate), "-Xlinker", "-rpath", "-Xlinker", str(candidate.parent)])
-            break
-    else:
+    for archive in dict.fromkeys([library, config.get("LIBRARY") or ""]):
+        if archive.endswith(".a"):
+            # Some distributions also provide a position-independent archive.
+            candidates.extend(directory / (archive[:-2] + "-pic.a") for directory in dirs)
+            candidates.extend(directory / archive for directory in dirs)
+    candidate = next((p for p in candidates if p.is_file()), None)
+    if candidate is None:
         paths = ", ".join(str(p) for p in candidates)
         raise FibrinError(f"cannot find libpython for {target.executable}. Checked {paths}")
+    if candidate.suffix != ".a":
+        flags.extend([str(candidate), "-Xlinker", "-rpath", "-Xlinker", str(candidate.parent)])
+    else:
+        # Imported extension modules can use Python APIs the host never calls.
+        # Retain the whole archive and make those symbols visible to dlopen.
+        if target.platform == "darwin":
+            flags.extend(["-Xlinker", "-force_load", "-Xlinker", str(candidate)])
+            export = "-Wl,-export_dynamic"
+        else:
+            flags.extend(["-Wl,--whole-archive", str(candidate), "-Wl,--no-whole-archive"])
+            export = "-Wl,--export-dynamic"
+        flags.extend(shlex.split(config.get("LINKFORSHARED") or export))
+        flags.extend(arg for arg in shlex.split(config.get("MODLIBS") or "") if arg.strip())
     for field in ("LIBS", "SYSLIBS"):
         flags.extend(shlex.split(config.get(field) or ""))
     return flags

@@ -20,17 +20,21 @@ NATIVE = ROOT / "native"
 
 _PROBE = """
 import json, sys, sysconfig, platform
+config = {k: sysconfig.get_config_var(k) for k in (
+    'EXT_SUFFIX', 'Py_GIL_DISABLED', 'LIBDIR', 'LIBPL', 'LDLIBRARY', 'LIBS',
+    'SYSLIBS', 'LIBRARY', 'MODLIBS', 'LINKFORSHARED',
+    'MACOSX_DEPLOYMENT_TARGET', 'PYTHONFRAMEWORK', 'SOABI',
+    'PYTHONFRAMEWORKPREFIX', 'PYTHONFRAMEWORKINSTALLDIR', 'VERSION', 'ABIFLAGS'
+)}
+if sysconfig.is_python_build():
+    config['build_dir'] = sysconfig.get_config_var('abs_builddir')
 print(json.dumps({
     'executable': sys.executable, 'impl': sys.implementation.name,
     'version': list(sys.version_info[:3]), 'platform': sys.platform,
     'machine': platform.machine(), 'wheel_platform': sysconfig.get_platform(),
     'include': sysconfig.get_path('include'), 'platinclude': sysconfig.get_path('platinclude'),
     'venv': sys.prefix != sys.base_prefix, 'prefix': sys.prefix, 'base_prefix': sys.base_prefix,
-    'config': {k: sysconfig.get_config_var(k) for k in (
-        'EXT_SUFFIX', 'Py_GIL_DISABLED', 'LIBDIR', 'LIBPL', 'LDLIBRARY', 'LIBS',
-        'SYSLIBS', 'MACOSX_DEPLOYMENT_TARGET', 'PYTHONFRAMEWORK', 'SOABI',
-        'PYTHONFRAMEWORKPREFIX', 'PYTHONFRAMEWORKINSTALLDIR', 'VERSION', 'ABIFLAGS'
-    )},
+    'config': config,
 }))
 """
 
