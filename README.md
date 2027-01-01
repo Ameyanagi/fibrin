@@ -22,16 +22,16 @@ assert greet() == "Hello, world!"
 assert Counter(40).increment(by=2) == 42
 ```
 
-**Alpha.** Fibrin targets Blood 0.0.28 and CPython 3.11+. Blood is pre-alpha and its compiler interface can change. Fibrin implements a growing set of [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) workflows. See [current coverage](#current-coverage) before adopting it.
+**Alpha.** Fibrin targets Blood 0.0.30 and CPython 3.11+. Blood is pre-alpha and its compiler interface can change. Fibrin implements a growing set of [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) workflows. See [current coverage](#current-coverage) before adopting it.
 
 [Getting started](docs/index.md) · [Bindings](docs/bindings.md) · [Arrays](docs/arrays.md) · [Packaging](docs/packaging.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md)
 
 ## Try it
 
-Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer, Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
+Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS), Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
 
 ```sh
-blood toolchain install 0.0.28
+blood toolchain install 0.0.30
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
@@ -129,7 +129,7 @@ pub fn Countdown.__next__(mut c: Countdown) -> Option<i64> {
 
 In Python, `list(Countdown(3))` gives `[3, 2, 1]`. With a `__next__` method, the default `__iter__` returns the same object. An in-place operator such as `__iadd__` can mutate its receiver and return `()` to keep the same Python object. See the [protocol examples](tests/fixtures/core/src/protocols.blood) for arithmetic, comparisons, indexing, assignment, iteration and context managers.
 
-Methods work with a snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately. Use [declared errors](docs/classes.md#snapshots-and-failures) for invalid input. Blood 0.0.28 can abandon live allocations on a native trap.
+Methods work with a snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately. Use [declared errors](docs/classes.md#snapshots-and-failures) for invalid input. Blood 0.0.30 can abandon live allocations on a native trap.
 
 ### Threads and interpreters
 

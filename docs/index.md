@@ -4,12 +4,12 @@ Build a native Python module from ordinary Blood functions and structs. Fibrin r
 
 ## Start a project
 
-Fibrin is in alpha. Use Blood 0.0.28, CPython 3.11 or newer with its development headers, Clang 16 or newer and Git. Supported native targets are Linux x86-64, Linux arm64 and Apple Silicon on macOS 15 or newer.
+Fibrin is in alpha. Use Blood 0.0.30, CPython 3.11 or newer with its development headers, Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS) and Git. Supported native targets are Linux x86-64, Linux arm64 and Apple Silicon on macOS 15 or newer.
 
 Install [Blood](https://github.com/anomalyco/blood#get-started), then create a Python virtual environment. If you're working from a local checkout of Fibrin, substitute `python -m pip install .` for the Git installation command.
 
 ```sh
-blood toolchain install 0.0.28
+blood toolchain install 0.0.30
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'

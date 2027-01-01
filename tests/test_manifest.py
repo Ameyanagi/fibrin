@@ -29,7 +29,7 @@ version = "0.1.0"
 manifest-path = "native/package.blood"
 """,
         "workspace.blood": """\
-Workspace { members: ["native", "libs/*"], toolchain: "0.0.28" }
+Workspace { members: ["native", "libs/*"], toolchain: "0.0.30" }
 """,
         "package.lock": "Lock { deps: [] }\n",
         "libs/sums/package.blood": 'Package { name: "sums", version: "0.1.0", caps: [] }\n',

@@ -83,7 +83,7 @@ module-name = "tally_tools._native"
 namespace = "tally_tools"
 source = "src"
 python-source = "python"
-toolchain = "0.0.28"
+toolchain = "0.0.30"
 compatibility = "pypi"
 include = ["tests", "docs/*.md"]
 ```
@@ -122,7 +122,7 @@ This example grants the filesystem service to `native/package.blood`. Keep `fb_*
 Package {
     name: "tally"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: [.Fs]
     ffi: Ffi { symbols: ["fb_*"] }
 }

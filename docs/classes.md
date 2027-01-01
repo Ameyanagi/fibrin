@@ -104,7 +104,7 @@ An automatically generated field setter converts the new value before taking the
 
 A `mut` call takes an exclusive borrow and works on a copy. It commits the new value on success and on a declared failure. A conflicting borrow raises `RuntimeError` immediately. Readers that already have a snapshot can finish on the old value. Use a Python lock to serialize competing writers.
 
-A checked trap, such as an out-of-bounds index, leaves the previous value in place. Fibrin releases the Python references and borrow guards. Blood 0.0.28 can skip cleanup of live Blood values on a native trap, including the receiver snapshot. For recoverable errors, validate inputs and use `fails` or `Result`. For example, check an index before indexing a vector.
+A checked trap, such as an out-of-bounds index, leaves the previous value in place. Fibrin releases the Python references and borrow guards. Blood 0.0.30 can skip cleanup of live Blood values on a native trap, including the receiver snapshot. For recoverable errors, validate inputs and use `fails` or `Result`. For example, check an index before indexing a vector.
 
 ```blood
 pub struct Samples { values: Vec<f64> }

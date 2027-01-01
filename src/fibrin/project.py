@@ -19,7 +19,7 @@ from .portability import validate_policy
 from .signatures import identifier
 from .toolchain import Target
 
-TOOLCHAIN = "0.0.28"
+TOOLCHAIN = "0.0.30"
 
 
 def _get(table: dict, key: str, default: Any, kind: type) -> Any:
@@ -181,7 +181,7 @@ class Project:
             raise FibrinError("native-inputs requires manifest-path")
         toolchain = _get(table, "toolchain", TOOLCHAIN, str)
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", toolchain):
-            raise FibrinError("toolchain must be a Blood version like 0.0.28")
+            raise FibrinError("toolchain must be a Blood version like 0.0.30")
         abi3 = table.get("abi3")
         if (
             abi3 is not None
