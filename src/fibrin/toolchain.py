@@ -236,7 +236,7 @@ def link(
     verbose: bool,
     embed: bool = False,
 ) -> None:
-    files = ["frame.c", "objects.c", "buffer.c", "classes.c"]
+    files = ["frame.c", "objects.c", "numbers.c", "buffer.c", "classes.c"]
     if embed:
         files.append("embed.c")
     else:

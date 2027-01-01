@@ -1,0 +1,40 @@
+namespace py
+
+// One checked call per chunk. A fixed scratch array bounds the extra
+// memory used for streaming iterators, even when the iterator has no end.
+priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64, mut [T]| -> i64 from { read }) -> Vec<T> needs { Python } fails { Error } {
+    let it = o.iter()?
+    let out = Vec.with_capacity<T>(Python.numeric_capacity(o.id))
+    let chunk: [T; 128] = [zero; 128]
+    loop {
+        let n = read(it.id, mut chunk)
+        if n < 0 { fail capture() }
+        for i in 0..n.to_u64() { out.push(chunk[i]) }
+        if n < 128 { break }
+    }
+    out
+}
+
+pub fn Object.as_i64s(o: Object) -> Vec<i64> needs { Python } fails { Error } {
+    read_numbers(o, 0i64) { it, mut buf => Python.read_i64s(it, mut buf) }?
+}
+
+pub fn Object.as_u64s(o: Object) -> Vec<u64> needs { Python } fails { Error } {
+    read_numbers(o, 0u64) { it, mut buf => Python.read_u64s(it, mut buf) }?
+}
+
+pub fn Object.as_f64s(o: Object) -> Vec<f64> needs { Python } fails { Error } {
+    read_numbers(o, 0.0f64) { it, mut buf => Python.read_f64s(it, mut buf) }?
+}
+
+pub fn list_i64(values: [i64]) -> Object needs { Python } fails { Error } {
+    checked(Python.list_i64(values))?
+}
+
+pub fn list_u64(values: [u64]) -> Object needs { Python } fails { Error } {
+    checked(Python.list_u64(values))?
+}
+
+pub fn list_f64(values: [f64]) -> Object needs { Python } fails { Error } {
+    checked(Python.list_f64(values))?
+}

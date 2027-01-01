@@ -9,15 +9,6 @@ FbRef fb_none(void) {
 FbRef fb_bool(bool n) {
     return fb_keep(PyBool_FromLong(n));
 }
-FbRef fb_i64(int64_t n) {
-    return fb_keep(PyLong_FromLongLong(n));
-}
-FbRef fb_u64(uint64_t n) {
-    return fb_keep(PyLong_FromUnsignedLongLong(n));
-}
-FbRef fb_f64(double n) {
-    return fb_keep(PyFloat_FromDouble(n));
-}
 FbRef fb_string(const uint8_t *s, size_t n) {
     return fb_keep(PyUnicode_FromStringAndSize((const char *)s, (Py_ssize_t)n));
 }
@@ -35,36 +26,6 @@ int32_t fb_as_bool(FbRef ref) {
     PyErr_SetString(PyExc_TypeError, "expected bool");
     return -1;
 }
-static PyObject *integer(FbRef ref) {
-    PyObject *o = fb_lookup(ref);
-    if (!o) return NULL;
-    if (PyBool_Check(o)) {
-        PyErr_SetString(PyExc_TypeError, "expected an integer, got bool");
-        return NULL;
-    }
-    return PyNumber_Index(o);
-}
-int32_t fb_as_i64(FbRef ref, int64_t *out) {
-    PyObject *o = integer(ref);
-    if (!o) return -1;
-    *out = PyLong_AsLongLong(o);
-    Py_DECREF(o);
-    return PyErr_Occurred() ? -1 : 0;
-}
-int32_t fb_as_u64(FbRef ref, uint64_t *out) {
-    PyObject *o = integer(ref);
-    if (!o) return -1;
-    *out = PyLong_AsUnsignedLongLong(o);
-    Py_DECREF(o);
-    return PyErr_Occurred() ? -1 : 0;
-}
-int32_t fb_as_f64(FbRef ref, double *out) {
-    PyObject *o = fb_lookup(ref);
-    if (!o) return -1;
-    *out = PyFloat_AsDouble(o);
-    return PyErr_Occurred() ? -1 : 0;
-}
-
 int64_t fb_data(FbRef ref, bool binary, uint8_t *out, size_t capacity) {
     PyObject *o = fb_lookup(ref);
     if (!o) return -1;

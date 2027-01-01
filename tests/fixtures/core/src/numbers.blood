@@ -1,0 +1,5 @@
+namespace fibrin_probe
+
+pub fn signed_numbers(move items: Vec<i64>) -> Vec<i64> { items }
+pub fn unsigned_numbers(move items: Vec<u64>) -> Vec<u64> { items }
+pub fn real_numbers(move items: Vec<f64>) -> Vec<f64> { items }

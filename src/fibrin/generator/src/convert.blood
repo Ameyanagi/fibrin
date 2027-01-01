@@ -36,10 +36,18 @@ priv fn read_child(m: Module, index: u64, expr: str) -> str {
     "fibrin_read_$index($expr)?"
 }
 
+priv fn numeric_items(m: Module, t: Type) -> str {
+    if t.kind != "Vec" { return "" }
+    let kind = m.types[t.children[0]].kind
+    if kind == "i64" || kind == "u64" || kind == "f64" { kind.clone() } else { "" }
+}
+
 fn read_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let ty = t.blood
     let children = t.children
+    let numeric = numeric_items(m, t)
+    if !numeric.is_empty() { return "o.as_${numeric}s()?" }
     if t.kind == "class" || t.kind == "union" {
         let actual = if t.kind == "union" { "py.variant_tag(o, $tag)?" } else { "$tag" }
         if m.classes[tag.to_u64()].shared {
@@ -119,6 +127,8 @@ priv fn write_child(m: Module, index: u64, expr: str) -> str {
 fn write_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let children = t.children
+    let numeric = numeric_items(m, t)
+    if !numeric.is_empty() { return "py.list_$numeric(v)?" }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "let name = match v {\n"
         let cls = m.classes[tag.to_u64()]
