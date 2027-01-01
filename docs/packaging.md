@@ -92,7 +92,7 @@ include = ["tests", "docs/*.md"]
 | --- | --- |
 | `module-name` | Importable native module name. Dots place the extension inside a package. |
 | `namespace` | Blood namespace to scan for exported declarations. |
-| `source` | A Blood source file or a source directory. Defaults to `src`. |
+| `source` | A Blood file or directory. Defaults to `src`, or the selected package's source directory. |
 | `python-source` | Directory of Python packages. Defaults to `python`. |
 | `toolchain` | Blood toolchain version. |
 | `manifest-path` | Select a `package.blood` containing FFI permission for `fb_*` symbols. |
@@ -104,6 +104,43 @@ include = ["tests", "docs/*.md"]
 | `include` | Additional project-relative paths or glob patterns for the source distribution. |
 
 Paths must stay within the project tree. The source package includes the project file, Blood and Python sources, selected manifest and lockfile, readme, license files and any selected extra inputs. Use `include` for tests, examples or documentation. The build never needs to write generated Blood bindings into your source directory.
+
+## Use an existing Blood package
+
+For extensions that need dependencies, host services or C code, select a Blood manifest. A project without one uses a minimal package with `caps: []` and only the `fb_*` FFI symbols.
+
+```toml
+[tool.fibrin]
+namespace = "tally"
+manifest-path = "native/package.blood"
+```
+
+This example grants the filesystem service to `native/package.blood`. Keep `fb_*` in the permitted symbols so the generated bindings can call the Python bridge.
+
+```blood
+Package {
+    name: "tally"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: [.Fs]
+    ffi: Ffi { symbols: ["fb_*"] }
+}
+```
+
+An exported function in `native/src/lib.blood` can now read a file while detached from Python.
+
+```blood
+namespace tally
+
+/// @py(nogil, error="OSError")
+pub fn byte_count(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?.len()
+}
+```
+
+Fibrin supplies the requested services from `std.sys.Host`. Blood checks the package's capabilities. Functions may also use `py.Python` when they stay attached, or an `extern service` declared in the same namespace. List the latter's symbols and C sources in `ffi`. Fibrin stages package-relative `c_sources`, adjacent `.h` files and headers (`.h` and `.inc`) in relative `include_dirs`. System libraries and absolute include directories must be available on the build host.
+
+For a workspace, put `pyproject.toml` at or above `workspace.blood` and point `manifest-path` at the member to export. Keep the toolchain selection and `package.lock` at the workspace root. The build and source distribution preserve member paths, including sibling `.Path` dependencies and `members` patterns such as `"libs/*"`. Fibrin uses the selected package's `src` setting, then a `src/` subdirectory if present, then its own directory. Set `source` explicitly to limit the exported package to a file or subtree. The [workspace test](../tests/test_manifest.py) builds a wheel from an unpacked source archive and calls Blood, C and filesystem functions.
 
 ## Reproducibility and release checks
 

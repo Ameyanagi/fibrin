@@ -80,6 +80,9 @@ fn emit_body(m: Module, f: Function, mut out: str) {
 fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
     if f.borrow { emit_borrowed_adapter(m, f, index, mut out); return }
     let services = if f.nogil { "py.Python, FibrinThread" } else { "py.Python" }
+    let providers = services.clone()
+    for provider in f.providers { append_arg(mut providers, provider) }
+    for service_name in f.services { append_arg(mut services, service_name) }
     let signature = " -> py.Object needs { $services } fails { py.Error }"
     let mut_arg = if f.receiver == "mut" { "mut " } else { "" }
     if f.borrowed() {
@@ -138,7 +141,7 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
     }
     out.push("}\n")
     out.push("\n@export(\"fb_export_$index\")\npub fn fibrin_export_$index() -> u64 {\n")
-    out.push("    provide { $services } { py.finish(try fibrin_call_$index()) }\n}\n")
+    out.push("    provide { $providers } { py.finish(try fibrin_call_$index()) }\n}\n")
 }
 
 fn blood_adapter(m: Module) -> str {

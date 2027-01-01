@@ -45,6 +45,8 @@ pub struct Function {
     asyncio: bool
     show_error: bool
     borrow: bool
+    services: Vec<str>
+    providers: Vec<str>
 }
 
 @derive(std.Json)

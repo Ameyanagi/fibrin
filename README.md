@@ -141,6 +141,8 @@ Threads can share instances. During a `mut` call, another read or update of that
 
 Standard CPython builds target the 3.11 stable ABI by default. Set `abi3 = "3.12"` or a higher minimum under `[tool.fibrin]` to enable the per-interpreter GIL slot. Use `--no-abi3` to compile against the exact interpreter instead. Classes, exceptions and retained objects are local to a module instance. The test suite checks isolated interpreters using Python 3.14's public API. On CPython 3.12.16 we observed crashes during simultaneous creation and destruction of interpreters, including a control that imported only `math`. Create and close interpreters sequentially on that version.
 
+Use a [Blood package or workspace](docs/packaging.md#use-an-existing-blood-package) for dependencies, C sources and host services such as `std.sys.Fs`. Fibrin uses your package's grants and preserves relative workspace dependencies in the source distribution.
+
 ## Numeric arrays
 
 Use `py.Array<T>` for a shape-preserving copy of a typed buffer. This function accepts a `float64` buffer, including a strided NumPy array, and returns a new NumPy array.

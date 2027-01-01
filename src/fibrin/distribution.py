@@ -22,8 +22,10 @@ from packaging.tags import parse_tag
 from . import __version__
 from .compiler import Artifact, Build, build_dir
 from .errors import FibrinError
+from .manifest import Layout
+from .paths import contained, files, ignored
 from .portability import linux_policy, repair
-from .project import Project, contained, files, ignored
+from .project import Project
 from .toolchain import Target
 
 
@@ -274,11 +276,7 @@ def wheels(
 
 def _sources(p: Project) -> list[Path]:
     paths = {p.root / "pyproject.toml", *p.sources, *p.python_files}
-    if p.manifest:
-        paths.add(p.manifest)
-        lock = p.manifest.with_name("package.lock")
-        if lock.is_file():
-            paths.add(lock)
+    paths.update(Layout.resolve(p).inputs)
     md = p.metadata
     if md.readme and md.readme.file:
         paths.add(md.readme.file)

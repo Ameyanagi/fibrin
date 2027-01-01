@@ -1,0 +1,181 @@
+"""Build user packages from the exact inputs shipped to a downstream builder."""
+
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from fibrin.compiler import build_dir
+from fibrin.distribution import sdist, wheel
+from fibrin.errors import FibrinError
+from fibrin.manifest import Layout
+from fibrin.project import Project
+from fibrin.toolchain import Target
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    root = tmp_path / "project"
+    sources = {
+        "pyproject.toml": """\
+[project]
+name = "caller"
+version = "0.1.0"
+[tool.fibrin]
+manifest-path = "native/package.blood"
+""",
+        "workspace.blood": """\
+Workspace { members: ["native", "libs/*"], toolchain: "0.0.28" }
+""",
+        "package.lock": "Lock { deps: [] }\n",
+        "libs/sums/package.blood": 'Package { name: "sums", version: "0.1.0", caps: [] }\n',
+        "libs/sums/src/sums.blood": """\
+namespace sums
+pub fn plus_one(x: i64) -> i64 { x + 1 }
+""",
+        "native/package.blood": """\
+Package {
+    name: "caller"
+    version: "0.1.0"
+    // src: "../wrong"
+    src: "code"
+    caps: [.Fs]
+    deps: [Dep { name: "sums", source: .Path { path: "../libs/sums" } }]
+    ffi: Ffi {
+        symbols: ["fb_*", "c_plus"]
+        common: Link {
+            c_sources: ["plus.c"]
+            include_dirs: ["include"]
+        }
+    }
+}
+""",
+        "native/include/plus.h": "#define PLUS 2\n",
+        "native/plus.c": """\
+#include <stdint.h>
+#include "plus.h"
+int64_t c_plus(int64_t n) { return n + PLUS; }
+""",
+        "native/code/caller.blood": """\
+namespace caller
+
+priv extern service Plus {
+    fn inc(v: i64) -> i64 = "c_plus"
+}
+
+pub fn increment(x: i64) -> i64 { sums.plus_one(x) }
+
+/// @py(nogil)
+pub fn plus(x: i64) -> i64 needs { Plus } { Plus.inc(x) }
+
+/// @py(nogil, error="OSError")
+pub fn count(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?.len()
+}
+
+pub fn read(path: str) -> py.Object needs { py.Python, std.sys.Fs } fails { py.Error } {
+    let s = std.sys.Fs.read_text(path) catch { _ => fail py.os_error("cannot read") }
+    py.string(s)?
+}
+""",
+        "native/private/unrelated.h": "#error not a build input\n",
+        "libs/unused/src/no_manifest.blood": "not a member\n",
+        "other/package.blood": 'Package { name: "unrelated" }\n',
+    }
+    for name, text in sources.items():
+        file = root / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text(text)
+    return root
+
+
+def test_workspace_round_trip(workspace, tmp_path):
+    project = Project.load(workspace)
+    assert project.source == workspace / "native/code"
+    original = {p.relative_to(workspace) for p in workspace.rglob("*") if p.is_file()}
+    source = sdist(project, tmp_path)
+    with tarfile.open(source) as archive:
+        expected = original - {
+            Path("native/private/unrelated.h"),
+            Path("libs/unused/src/no_manifest.blood"),
+            Path("other/package.blood"),
+        }
+        assert {Path(n).relative_to(project.basename) for n in archive.getnames()} == expected | {
+            Path("PKG-INFO")
+        }
+        for entry in archive:
+            assert entry.isfile()
+            file = tmp_path / entry.name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(archive.extractfile(entry).read())
+
+    loaded = Project.load(tmp_path / project.basename)
+    built = wheel(loaded, Target.detect(), tmp_path, release=False, offline=True)
+    tree = tmp_path / "installed"
+    with zipfile.ZipFile(built) as archive:
+        archive.extractall(tree)
+    (tree / "hello").write_text("hello from Blood")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """\
+import sys
+sys.path.insert(0, sys.argv[1])
+import caller
+assert caller.increment(41) == 42
+assert caller.plus(40) == 42
+assert caller.count("hello") == 16
+assert caller.read("hello") == "hello from Blood"
+for function in (caller.count, caller.read):
+    try:
+        function("missing")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("missing file")
+""",
+            str(tree),
+        ],
+        cwd=tree,
+        check=True,
+    )
+    assert {p.relative_to(workspace) for p in workspace.rglob("*") if p.is_file()} == original
+
+
+def test_capabilities_are_checked_by_blood(workspace):
+    manifest = workspace / "native/package.blood"
+    manifest.write_text(manifest.read_text().replace("caps: [.Fs]", "caps: []"))
+    with (
+        build_dir(Project.load(workspace), offline=True) as build,
+        pytest.raises(FibrinError, match="Fs"),
+    ):
+        build.generate()
+        build.blood("check")
+
+
+@pytest.mark.parametrize(
+    "file", ["package.lock", "native/plus.c", "native/include/plus.h", "libs/sums/src/sums.blood"]
+)
+def test_workspace_cannot_ship_symlinks_outside_project(workspace, tmp_path, file):
+    outside = tmp_path / "unrelated"
+    outside.write_text("private")
+    source = workspace / file
+    source.unlink()
+    source.symlink_to(outside)
+    with pytest.raises(FibrinError, match="leaves the project"):
+        sdist(Project.load(workspace), tmp_path)
+
+
+def test_require_workspace_membership(workspace):
+    manifest = workspace / "workspace.blood"
+    manifest.write_text('Workspace { members: ["libs/**"] }')
+    with pytest.raises(FibrinError, match="not a member"):
+        Layout.resolve(Project.load(workspace))
+    manifest.write_text('Workspace { members: ["../other"] }')
+    with pytest.raises(FibrinError, match="project-relative"):
+        Layout.resolve(Project.load(workspace))

@@ -68,6 +68,8 @@ class Function:
     asyncio: bool = False
     show_error: bool = False
     borrow: bool = False
+    services: list[str] = field(default_factory=list)
+    providers: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,6 +173,27 @@ _ARRAY_DTYPES = {
 _SLICE_ELEMENTS = _ARRAY_DTYPES.keys() - {"py.Complex", "bool"}
 _KERNEL_SCALARS = _SLICE_ELEMENTS | {"bool"}
 
+# The services wired by Blood's lazy std.sys.Host provider. The compiler
+# checks the selected package's grants when it instantiates each provider.
+HOST_SERVICES = {
+    f"std.sys.{name}"
+    for name in [
+        "Fs",
+        "Clock",
+        "Process",
+        "Net",
+        "Unix",
+        "Dns",
+        "Poll",
+        "Signals",
+        "Env",
+        "Stdio",
+        "Tty",
+        "Random",
+        "TlsRoots",
+    ]
+}
+
 _PARAM_KIND = {
     inspect.Parameter.POSITIONAL_ONLY: "pos",
     inspect.Parameter.POSITIONAL_OR_KEYWORD: "normal",
@@ -209,9 +232,18 @@ def _payload(member: dict) -> tuple[list[str], list[str]]:
 
 
 class Interface:
-    def __init__(self, module: Module, explicit: bool = False):
+    def __init__(
+        self,
+        module: Module,
+        explicit: bool = False,
+        *,
+        host: bool = False,
+        externs: frozenset[str] = frozenset(),
+    ):
         self.mod = module
         self.explicit = explicit
+        self.host = host
+        self.externs = externs
         self.class_ids: dict[str, int] = {}
         self.type_ids: dict[str, int] = {}
         self.private_types: dict[str, list[HiddenVariant]] = {}
@@ -764,9 +796,18 @@ class Interface:
         if owner >= 0 and opts.get("init"):
             raise FibrinError("@py(init) requires a module-level function")
         sig: Declaration = parse_signature(item["sig"])
-        if set(sig.needs) - {"py.Python"}:
-            raise FibrinError(f"unsupported services {sig.needs}. Only py.Python can be supplied")
-        if opts.get("nogil") and sig.needs:
+        services = [name for name in sig.needs if name != "py.Python"]
+        local = [name for name in services if self.local(name) in self.externs]
+        if set(services) - HOST_SERVICES - set(local):
+            raise FibrinError(
+                f"unsupported services {services}. Use py.Python, std.sys.Host services or a local extern service"
+            )
+        if services and not self.host:
+            raise FibrinError(
+                f"unsupported services {services} in a manifest-free project. "
+                "Select a package.blood with manifest-path and grant its required caps"
+            )
+        if opts.get("nogil") and "py.Python" in sig.needs:
             raise FibrinError("a nogil function cannot require py.Python")
         receiver = ""
         kind = "function"
@@ -867,15 +908,17 @@ class Interface:
             kind,
             args,
             result,
-            owner,
-            receiver,
-            failures,
-            error,
-            doc,
-            opts.get("nogil", False),
-            opts.get("asyncio", False),
-            opts.get("show_error", False),
-            opts.get("borrow", False),
+            owner=owner,
+            receiver=receiver,
+            failures=failures,
+            error=error,
+            doc=doc,
+            nogil=opts.get("nogil", False),
+            asyncio=opts.get("asyncio", False),
+            show_error=opts.get("show_error", False),
+            borrow=opts.get("borrow", False),
+            services=services,
+            providers=(["std.sys.Host"] if set(services) & HOST_SERVICES else []) + local,
         )
         if kind in ("get", "set"):
             self.add_property(fn)

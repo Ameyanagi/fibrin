@@ -7,7 +7,7 @@ from pathlib import Path
 from packaging.utils import InvalidName, canonicalize_name
 
 from .errors import FibrinError
-from .project import contained
+from .paths import contained
 from .signatures import identifier
 
 BUILD_SYSTEM = """[build-system]

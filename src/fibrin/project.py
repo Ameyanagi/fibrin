@@ -12,63 +12,14 @@ from typing import Any
 from pyproject_metadata import ConfigurationError, StandardMetadata
 
 from .errors import FibrinError
+from .manifest import source_directory
+from .paths import contained as contained
+from .paths import files
 from .portability import validate_policy
 from .signatures import identifier
 from .toolchain import Target
 
 TOOLCHAIN = "0.0.28"
-IGNORED = {
-    ".git",
-    ".hg",
-    ".svn",
-    ".venv",
-    "venv",
-    ".fibrin",
-    "build",
-    "dist",
-    "__pycache__",
-    ".tox",
-    ".nox",
-    "node_modules",
-}
-
-
-def ignored(path: Path, *, source: bool = False) -> bool:
-    if source:
-        # A package can legitimately contain build/, dist/ or venv/.
-        return any(
-            part.startswith(".") or part == "__pycache__" or part.endswith(".egg-info")
-            for part in path.parts
-        )
-    return any(
-        part in IGNORED or part.startswith(".") or part.endswith(".egg-info") for part in path.parts
-    )
-
-
-def contained(root: Path, path: Path) -> Path:
-    """Reject absolute names, traversal and symlink targets outside the project."""
-    if path.is_absolute() or ".." in path.parts or "\\" in str(path):
-        raise FibrinError(f"expected a project-relative path, got {path}")
-    try:
-        actual = (root / path).resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise FibrinError(f"invalid project path {path}: {exc}") from exc
-    if not actual.is_relative_to(root.resolve()):
-        raise FibrinError(f"path leaves the project directory: {path}")
-    return root / path
-
-
-def files(root: Path, directory: Path, pattern: str = "*", *, source: bool = False) -> list[Path]:
-    if directory.is_file():
-        return [contained(root, directory.relative_to(root))]
-    found = []
-    if directory.exists():
-        for path in sorted(directory.rglob(pattern)):
-            relative = path.relative_to(directory)
-            if ignored(relative, source=source) or not path.is_file():
-                continue
-            found.append(contained(root, path.relative_to(root)))
-    return found
 
 
 def _get(table: dict, key: str, default: Any, kind: type) -> Any:
@@ -211,6 +162,8 @@ class Project:
             manifest = contained(root, Path(_get(table, "manifest-path", "", str)))
             if manifest.name != "package.blood" or not manifest.is_file():
                 raise FibrinError("manifest-path must point to a Blood package.blood file")
+            if "source" not in table:
+                source = source_directory(manifest)
         include = _get(table, "include", [], list)
         for pattern in include:
             if not isinstance(pattern, str) or not pattern:

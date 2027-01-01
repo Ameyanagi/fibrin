@@ -12,9 +12,11 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import cached_property
 from pathlib import Path
 
 from .errors import FibrinError
+from .manifest import Layout
 from .model import Interface, Module
 from .project import TOOLCHAIN, Project, cache_dir
 from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
@@ -76,13 +78,17 @@ class Build:
     _generated: Module | None = field(default=None, init=False)
     _compiled: bool = field(default=False, init=False)
 
+    @cached_property
+    def layout(self) -> Layout:
+        return Layout.resolve(self.project)
+
     @property
     def package(self) -> Path:
-        return self.work / "package"
+        return self.work / "package" / self.layout.package
 
     @property
     def source(self) -> Path:
-        return self.package / "src"
+        return self.package / self.layout.source
 
     def blood(
         self, *args: str, quiet: bool = False, allowed_exit_codes: tuple[int, ...] = ()
@@ -118,16 +124,17 @@ class Build:
                 raise FibrinError(
                     'add ffi: Ffi { symbols: ["fb_*"] } to the selected package.blood'
                 )
-            lock = p.manifest.with_name("package.lock")
-            if lock.is_file():
-                shutil.copyfile(lock, self.package / "package.lock")
+            for path in self.layout.inputs:
+                target = self.work / "package" / path.relative_to(p.root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
         else:
             manifest = (
                 (RUNTIME / "package.blood")
                 .read_text(encoding="utf-8")
                 .replace(TOOLCHAIN, p.toolchain)
             )
-        (self.package / "package.blood").write_text(manifest, encoding="utf-8")
+            (self.package / "package.blood").write_text(manifest, encoding="utf-8")
         shutil.copytree(
             RUNTIME / "src",
             self.source / "fibrin_runtime",
@@ -158,12 +165,21 @@ class Build:
         )
         if report.get("skipped"):
             raise FibrinError("the Blood compiler truncated the public interface")
+        base = self.work / "package" / self.layout.workspace
+        user = (self.source / "user").relative_to(base).as_posix() + "/"
+        externs = frozenset(
+            entry["name"].removeprefix(p.namespace + ".")
+            for entry in report["outline"]
+            if entry["file"].startswith(user)
+            and entry["kind"] == "service"
+            and "extern service " in entry.get("sig", "")
+        )
         entries = {
             entry["name"]: entry
             for entry in report["outline"]
             if entry["kind"] in ("struct", "enum", "fn", "const")
             and (entry.get("visibility") == "pub" or entry["kind"] in ("struct", "enum"))
-            and entry["file"].startswith("src/user/")
+            and entry["file"].startswith(user)
             and entry["name"].startswith(p.namespace + ".")
             and entry["name"] != p.namespace + ".main"
         }
@@ -191,7 +207,7 @@ class Build:
                 item["private"] = entry["visibility"] != "pub"
                 items.append(item)
         spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
-        return Interface(spec, p.explicit).load(items)
+        return Interface(spec, p.explicit, host=p.manifest is not None, externs=externs).load(items)
 
     def generate(self) -> Module:
         if self._generated is not None:
