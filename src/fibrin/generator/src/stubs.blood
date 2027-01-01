@@ -1,35 +1,79 @@
 namespace fibrin_gen
 
-fn input_hint(m: Module, index: u64) -> str {
-    let t = m.types[index]
-    if t.kind == "std.path.OsPath" { return "str | bytes | _os.PathLike[str] | _os.PathLike[bytes]" }
-    if t.kind == "py.Buffer" || t.kind == "bytes" || t.kind == "py.Array" || t.kind == "std.bytes.Bytes" {
-        return "_Buffer"
-    }
-    if t.kind == "Option" { return "${input_hint(m, t.children[0])} | None" }
-    if t.kind == "Vec" || t.kind == "Set" { return "_abc.Iterable[${input_hint(m, t.children[0])}]" }
-    if t.kind == "Map" || t.kind == "tuple" {
-        let group = if t.kind == "Map" { "_abc.Mapping" } else { "tuple" }
-        let args = ""
-        for child in t.children { append_arg(mut args, input_hint(m, child)) }
-        return "$group[$args]"
-    }
-    t.hint.clone()
+// A module can export a function called list, an enum called Enum, or a
+// property called int. Qualify only the Python names those bindings shadow.
+priv struct StubNames {
+    used: Set<str> = Set.new()
 }
 
-fn param_hint(m: Module, p: Param) -> str {
-    if !p.view.is_empty() { return "_Buffer" }
+priv fn stub_names(m: Module) -> StubNames {
+    let names = StubNames {}
+    for cls in m.classes { let _ = names.used.insert(cls.name.clone()) }
+    for f in m.functions { let _ = names.used.insert(f.name.clone()) }
+    for e in m.exceptions { let _ = names.used.insert(e.name.clone()) }
+    names
+}
+
+priv fn StubNames.ref(s: StubNames, name: str) -> str {
+    if !s.used.contains(name) { return name.clone() }
+    let alias = "_fb_$name"
+    while s.used.contains(alias) { alias.push("_") }
+    alias
+}
+
+priv fn StubNames.binding(s: StubNames, name: str) -> str {
+    if s.used.contains(name) { "$name as ${s.ref(name)}" } else { name.clone() }
+}
+
+priv fn type_hint(m: Module, index: u64, s: StubNames, input: bool) -> str {
+    let t = m.types[index]
+    if t.tag >= 0 { return t.hint.clone() }
+    if input {
+        if t.kind == "std.path.OsPath" {
+            let text = s.ref("str")
+            let data = s.ref("bytes")
+            let path = s.ref("_os")
+            return "$text | $data | $path.PathLike[$text] | $path.PathLike[$data]"
+        }
+        if t.kind == "py.Buffer" || t.kind == "bytes" || t.kind == "py.Array" || t.kind == "std.bytes.Bytes" {
+            return s.ref("_Buffer")
+        }
+    }
+    if t.kind == "Option" { return "${type_hint(m, t.children[0], s, input)} | None" }
+    if t.kind == "Result" { return type_hint(m, t.children[0], s, false) }
+    if t.kind == "Vec" || t.kind == "Set" || t.kind == "Map" || t.kind == "tuple" {
+        let group = if t.kind == "tuple" { s.ref("tuple") }
+            else if input && t.kind == "Map" { "${s.ref("_abc")}.Mapping" }
+            else if input { "${s.ref("_abc")}.Iterable" }
+            else if t.kind == "Vec" { s.ref("list") }
+            else if t.kind == "Map" { s.ref("dict") }
+            else { s.ref("set") }
+        let args = ""
+        for child in t.children { append_arg(mut args, type_hint(m, child, s, input)) }
+        return "$group[$args]"
+    }
+    if t.kind == "py.Array" {
+        let hint = std.text.replace(t.hint, "_npt.", "${s.ref("_npt")}.")
+        return std.text.replace(hint, "[_np.", "[${s.ref("_np")}.")
+    }
+    let parts = t.hint.split(".")
+    if parts.len() == 2 { return "${s.ref(parts[0])}.${parts[1]}" }
+    s.ref(t.hint)
+}
+
+priv fn param_hint(m: Module, p: Param, s: StubNames) -> str {
+    if !p.view.is_empty() { return s.ref("_Buffer") }
     let t = m.types[p.ty]
     if p.kind == "args" || p.kind == "kwargs" {
-        if t.children.is_empty() { return "Any" }
-        return input_hint(m, t.children[t.children.len() - 1])
+        if t.children.is_empty() { return s.ref("Any") }
+        return type_hint(m, t.children[t.children.len() - 1], s, true)
     }
-    input_hint(m, p.ty)
+    type_hint(m, p.ty, s, true)
 }
 
 // CPython hides the bound argument in inspect.signature. The same argument
 // remains explicit in a .pyi method. In either output '/' and '*' are tokens.
-fn parameters(m: Module, f: Function, typed: bool) -> str {
+priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames {}) -> str {
     let out = ""
     let implicit = if typed {
         if f.ctor() || f.instance_method() { "self" }
@@ -63,8 +107,8 @@ fn parameters(m: Module, f: Function, typed: bool) -> str {
         let value = "$prefix${p.name}"
         if typed {
             let eq = f.kind == "method" && (f.name == "__eq__" || f.name == "__ne__")
-            if eq { value.push(": object") }
-            else { value.push(": ${param_hint(m, p)}") }
+            if eq { value.push(": ${s.ref("object")}") }
+            else { value.push(": ${param_hint(m, p, s)}") }
         }
         if !p.display.is_empty() {
             if typed { value.push(" = ") } else { value.push("=") }
@@ -82,38 +126,41 @@ fn method_doc(m: Module, f: Function) -> str {
     c_string("$name(${parameters(m, f, false)})\n--\n\n$doc")
 }
 
-fn stub_fn(m: Module, f: Function, mut out: str) {
+priv fn stub_fn(m: Module, f: Function, s: StubNames, mut out: str) {
     let pad = if f.owner < 0 { "" } else { "    " }
-    let hint = m.types[f.result].hint
+    let hint = type_hint(m, f.result, s, false)
     if f.kind == "init" { return }
     if f.kind == "const" {
-        out.push("$pad${f.name}: Final[$hint]\n")
+        out.push("$pad${f.name}: ${s.ref("Final")}[$hint]\n")
         return
     }
-    if f.kind == "static" { out.push("$pad@staticmethod\n") }
-    if f.kind == "classmethod" { out.push("$pad@classmethod\n") }
-    if f.is_getter() { out.push("$pad@property\n") }
+    if f.kind == "static" { out.push("$pad@${s.ref("staticmethod")}\n") }
+    if f.kind == "classmethod" { out.push("$pad@${s.ref("classmethod")}\n") }
+    if f.is_getter() { out.push("$pad@${s.ref("property")}\n") }
     if f.is_setter() { out.push("$pad@${f.name}.setter\n") }
     let prefix = if f.asyncio { "async " } else { "" }
     let result = if f.ctor() { "None" }
-        else if f.receiver == "record" && f.operator() { "bool" }
-        else if f.receiver == "record" && f.name == "__replace__" { "Self" }
-        else if f.receiver == "record" && f.name == "__getnewargs_ex__" { "tuple[tuple[()], dict[str, Any]]" }
+        else if f.receiver == "record" && f.operator() { s.ref("bool") }
+        else if f.receiver == "record" && f.name == "__replace__" { s.ref("Self") }
+        else if f.receiver == "record" && f.name == "__getnewargs_ex__" {
+            let tuple = s.ref("tuple")
+            "$tuple[$tuple[()], ${s.ref("dict")}[${s.ref("str")}, ${s.ref("Any")}]]"
+        }
         else if f.kind == "method" && f.name == "__next__" && m.types[f.result].kind == "Option" {
-            m.types[m.types[f.result].children[0]].hint.clone()
-        } else if f.inplace() && m.types[f.result].kind == "()" { "Self" }
-        else { hint.clone() }
-    let args = parameters(m, f, true)
+            type_hint(m, m.types[f.result].children[0], s, false)
+        } else if f.inplace() && m.types[f.result].kind == "()" { s.ref("Self") }
+        else { hint }
+    let args = parameters(m, f, true, s)
     out.push("$pad${prefix}def ${f.name}($args) -> $result:")
     if f.doc.is_empty() { out.push(" ...\n") }
     else { out.push("\n$pad    ${std.json.encode(f.doc)}\n$pad    ...\n") }
 }
 
-fn stub_class(m: Module, tag: u64, mut out: str) {
+priv fn stub_class(m: Module, tag: u64, s: StubNames, mut out: str) {
     let cls = m.classes[tag]
-    let base = if cls.kind == "enum" { "(Enum)" } else if cls.kind == "int_enum" { "(IntEnum)" }
+    let base = if cls.kind == "enum" { "(${s.ref("Enum")})" } else if cls.kind == "int_enum" { "(${s.ref("IntEnum")})" }
         else if cls.parent >= 0 { "(${m.classes[cls.parent.to_u64()].name})" } else { "" }
-    if cls.kind == "class" && !cls.subclass { out.push("@final\n") }
+    if cls.kind == "class" && !cls.subclass { out.push("@${s.ref("final")}\n") }
     out.push("class ${cls.name}$base:\n")
     let start = out.len()
     if !cls.doc.is_empty() { out.push("    ${std.json.encode(cls.doc)}\n") }
@@ -129,15 +176,15 @@ fn stub_class(m: Module, tag: u64, mut out: str) {
             }
         }
         if m.find(tag, "__next__").is_some() && m.find(tag, "__iter__").is_none() {
-            out.push("    def __iter__(self, /) -> Self: ...\n")
+            out.push("    def __iter__(self, /) -> ${s.ref("Self")}: ...\n")
         }
         for f in m.functions {
             if f.owner == tag.to_i64() && !f.is_setter() {
-                stub_fn(m, f, mut out)
+                stub_fn(m, f, s, mut out)
                 if f.is_getter() {
                     for other in m.functions {
                         if other.owner == f.owner && other.name == f.name && other.is_setter() {
-                            stub_fn(m, other, mut out)
+                            stub_fn(m, other, s, mut out)
                         }
                     }
                 }
@@ -145,12 +192,12 @@ fn stub_class(m: Module, tag: u64, mut out: str) {
         }
     } else if cls.kind == "union" {
         for f in m.functions {
-            if f.owner == tag.to_i64() { stub_fn(m, f, mut out) }
+            if f.owner == tag.to_i64() { stub_fn(m, f, s, mut out) }
         }
         for child in 0..m.classes.len() {
             if m.classes[child].parent != tag.to_i64() { continue }
             let body = ""
-            stub_class(m, child, mut body)
+            stub_class(m, child, s, mut body)
             for line in body.split("\n") {
                 if !line.is_empty() { out.push("    $line\n") }
             }
@@ -163,8 +210,15 @@ fn stub_class(m: Module, tag: u64, mut out: str) {
 }
 
 fn stub(m: Module) -> str {
+    let s = stub_names(m)
     let out = "# Generated by Fibrin\nfrom __future__ import annotations\n"
-    out.push("from enum import Enum, IntEnum\nfrom typing import Any, Final, Self, final\n")
+    out.push("from enum import ${s.binding("Enum")}, ${s.binding("IntEnum")}\n")
+    out.push("from typing import ${s.binding("Any")}, ${s.binding("Final")}, ${s.binding("Self")}, ${s.binding("final")}\n")
+    let builtins: Vec<str> = ["bool", "str", "int", "float", "complex", "bytes", "slice", "object", "BaseException", "tuple", "list", "set", "dict", "property", "staticmethod", "classmethod"]
+    for e in m.exceptions { if !builtins.contains(e.base) { builtins.push(e.base.clone()) } }
+    for name in builtins {
+        if s.used.contains(name) { out.push("from builtins import ${s.binding(name)}\n") }
+    }
     let calendar = false
     let uuid = false
     let path = false
@@ -180,26 +234,26 @@ fn stub(m: Module) -> str {
         if t.read && (t.kind == "py.Buffer" || t.kind == "bytes" || t.kind == "py.Array" || t.kind == "std.bytes.Bytes") { buffers = true }
         if t.read && (t.kind == "Vec" || t.kind == "Set" || t.kind == "Map") { collections = true }
     }
-    if calendar { out.push("import datetime as _datetime\n") }
-    if uuid { out.push("import uuid as _uuid\n") }
-    if path { out.push("import os as _os\nimport pathlib as _pathlib\n") }
-    if collections { out.push("import collections.abc as _abc\n") }
-    if arrays { out.push("import numpy as _np\nimport numpy.typing as _npt\n") }
+    if calendar { out.push("import datetime as ${s.ref("_datetime")}\n") }
+    if uuid { out.push("import uuid as ${s.ref("_uuid")}\n") }
+    if path { out.push("import os as ${s.ref("_os")}\nimport pathlib as ${s.ref("_pathlib")}\n") }
+    if collections { out.push("import collections.abc as ${s.ref("_abc")}\n") }
+    if arrays { out.push("import numpy as ${s.ref("_np")}\nimport numpy.typing as ${s.ref("_npt")}\n") }
     if buffers {
-        out.push("import sys\nif sys.version_info >= (3, 12):\n    from collections.abc import Buffer as _Buffer\n")
+        out.push("import ${s.binding("sys")}\nif ${s.ref("sys")}.version_info >= (3, 12):\n    from collections.abc import Buffer as ${s.ref("_Buffer")}\n")
         // Before PEP 688, NumPy did not declare __buffer__ in its stubs.
         if arrays {
-            out.push("else:\n    from typing_extensions import Buffer as _BufferProtocol\n")
-            out.push("    _Buffer = _BufferProtocol | _npt.NDArray[Any]\n")
-        } else { out.push("else:\n    from typing_extensions import Buffer as _Buffer\n") }
+            out.push("else:\n    from typing_extensions import Buffer as ${s.ref("_BufferProtocol")}\n")
+            out.push("    ${s.ref("_Buffer")} = ${s.ref("_BufferProtocol")} | ${s.ref("_npt")}.NDArray[${s.ref("Any")}]\n")
+        } else { out.push("else:\n    from typing_extensions import Buffer as ${s.ref("_Buffer")}\n") }
     }
-    out.push("\n__version__: Final[str]\n\n")
+    out.push("\n__version__: ${s.ref("Final")}[${s.ref("str")}]\n\n")
     for e in m.exceptions {
-        out.push("class ${e.name}(${e.base}): ...\n\n")
+        out.push("class ${e.name}(${s.ref(e.base)}): ...\n\n")
     }
     for i in 0..m.classes.len() {
-        if m.classes[i].parent < 0 { stub_class(m, i, mut out) }
+        if m.classes[i].parent < 0 { stub_class(m, i, s, mut out) }
     }
-    for f in m.functions { if f.owner < 0 { stub_fn(m, f, mut out) } }
+    for f in m.functions { if f.owner < 0 { stub_fn(m, f, s, mut out) } }
     out
 }

@@ -2,6 +2,19 @@ import subprocess
 import sys
 import zipfile
 
+from fibrin.cli import main
+from fibrin.scaffold import create
+
+
+def check_stubs(tmp_path, *files):
+    check = subprocess.run(
+        [sys.executable, "-m", "mypy", "--strict", *files],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert check.returncode == 0, check.stdout + check.stderr
+
 
 def test_generated_stubs(core_wheel, tmp_path):
     with zipfile.ZipFile(core_wheel) as archive:
@@ -50,10 +63,58 @@ match Point(1, 2):
 """,
         encoding="utf-8",
     )
-    check = subprocess.run(
-        [sys.executable, "-m", "mypy", "--strict", "fibrin_probe.pyi", "use.py"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
+    check_stubs(tmp_path, "fibrin_probe.pyi", "use.py")
+
+
+def test_export_names_shadow_typing_helpers_and_builtins(tmp_path):
+    root = create(tmp_path / "shadows")
+    (root / "src/lib.blood").write_text(
+        """\
+namespace shadows
+
+/// @py(name="Any", record, frozen)
+pub struct Item { name: str }
+
+/// @py(name="Enum")
+pub enum Tag { One, Two }
+
+/// @py(name="list")
+pub fn entries(items: Vec<i64>) -> Vec<i64> { items.clone() }
+
+/// @py(name="str")
+pub fn echo(obj: py.Object) -> py.Object { obj }
+
+/// @py(name="int")
+pub fn size(n: i64) -> i64 { n }
+
+/// @py(name="_fb_int")
+pub const OTHER: i64 = 4
+
+/// @py(name="_abc")
+pub const ABC: i64 = 5
+
+/// @py(name="property")
+pub const PROP: i64 = 2
+
+pub fn tag(t: Tag) -> Tag { t.clone() }
+pub fn same(item: Item) -> Item { item.clone() }
+pub fn data(move items: Vec<(str, Item)>) -> Vec<(str, Item)> { items }
+"""
     )
-    assert check.returncode == 0, check.stdout + check.stderr
+    assert main(["stubgen", str(root), "-o", str(tmp_path)]) == 0
+    (tmp_path / "use.py").write_text(
+        """\
+from typing import Any, assert_type
+import shadows as m
+
+assert_type(m.int(3), int)
+assert_type(m.list(range(3)), list[int])
+assert_type(m.str(object()), Any)
+item = m.Any("hi")
+assert_type(item.name, str)
+assert_type(m.same(item), m.Any)
+assert_type(m.tag(m.Enum.One), m.Enum)
+assert_type(m.data([("a", item)]), list[tuple[str, m.Any]])
+"""
+    )
+    check_stubs(tmp_path, "shadows.pyi", "use.py")
