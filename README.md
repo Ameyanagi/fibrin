@@ -164,3 +164,7 @@ mypy src/fibrin
 ```
 
 The [Blood runtime](src/fibrin/runtime/src) provides the object API. The [Blood generator](src/fibrin/generator/src) emits the typed adapters, CPython registration tables and stubs. The [C support code](src/fibrin/native) owns CPython references and call frames. The Python frontend reads Blood's compiler metadata and implements Python packaging.
+
+## License
+
+You may use Fibrin under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.

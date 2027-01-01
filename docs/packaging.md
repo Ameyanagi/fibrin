@@ -15,6 +15,8 @@ The project contains `src/lib.blood` and `pyproject.toml`. Add public functions 
 
 The build backend is `fibrin.backend`. The generated `[build-system]` table installs Fibrin from GitHub for isolated builds. You can pin the Git dependency to a commit. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
 
+`fibrin new` leaves the license of your project up to you. Set `project.license` and `project.license-files` in your own `pyproject.toml` when you choose one. The Fibrin runtime embedded in an extension is available under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE).
+
 ## Add a Python package
 
 ```sh

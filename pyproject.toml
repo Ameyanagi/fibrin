@@ -7,6 +7,8 @@ name = "fibrin"
 version = "0.1.0a1"
 description = "Native Python extensions in Blood and Python embedding for Blood"
 readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
 requires-python = ">=3.11"
 dependencies = ["packaging>=24.2", "pyproject-metadata>=0.10,<1"]
 keywords = ["blood", "python", "bindings", "native", "wheels"]
