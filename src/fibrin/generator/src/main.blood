@@ -14,6 +14,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
         }
     }
     let dir = args[1]
+    let issue = protocol_error(spec)
+    if !issue.is_empty() {
+        std.sys.Stdio.eprintln(issue)
+        return 1
+    }
     std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text("$dir/bindings.blood", blood_adapter(spec))?
     std.sys.write_text("$dir/module.c", native_adapter(spec))?

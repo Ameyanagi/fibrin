@@ -2,6 +2,7 @@ namespace fibrin_gen
 
 fn read_scalar(t: Type) -> str {
     if t.kind == "py.Object" { return "o" }
+    if t.kind == "py.Error" { return "o.as_error()?" }
     if t.kind == "py.Buffer" { return "o.buffer()?" }
     if t.kind == "std.bytes.Bytes" { return "std.bytes.Bytes.from_vec(o.as_bytes()?)" }
     "o.as_${t.kind}()?"
@@ -52,6 +53,7 @@ fn read_type(m: Module, t: Type) -> str {
 
 fn write_scalar(t: Type) -> str {
     if t.kind == "py.Object" { return "v" }
+    if t.kind == "py.Error" { return "v.as_object()?" }
     if t.kind == "()" { return "py.none()?" }
     if t.kind == "bool" { return "py.boolean(v)?" }
     if t.kind == "str" { return "py.string(v)?" }
@@ -62,6 +64,11 @@ fn write_scalar(t: Type) -> str {
     if t.kind.starts_with("i") { return "py.int(v.to_i64())?" }
     if t.kind.starts_with("u") { return "py.uint(v.to_u64())?" }
     "py.float(v.to_f64())?"
+}
+
+priv fn write_child(m: Module, index: u64, expr: str) -> str {
+    let extra = if m.types[index].fallible { ", kind" } else { "" }
+    "fibrin_write_$index($expr$extra)?"
 }
 
 fn write_type(m: Module, t: Type) -> str {
@@ -80,13 +87,13 @@ fn write_type(m: Module, t: Type) -> str {
         return body
     }
     if t.kind == "Option" {
-        return "match v { .None => py.none()?, .Some(item) => fibrin_write_${children[0]}(item)? }"
+        return "match v { .None => py.none()?, .Some(item) => ${write_child(m, children[0], "item")} }"
     }
     if t.kind == "tuple" {
         let body = "py.tuple(["
         for i in 0..children.len() {
             if i > 0 { body.push(", ") }
-            body.push("fibrin_write_${children[i]}(v.$i)?")
+            body.push(write_child(m, children[i], "v.$i"))
         }
         body.push("])?")
         return body
@@ -94,21 +101,22 @@ fn write_type(m: Module, t: Type) -> str {
     if t.kind == "Vec" || t.kind == "Set" {
         let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
         let body = "let out = py.list([])?\n"
-        body.push("    for item in $items { out.append(fibrin_write_${children[0]}(item)?)? }\n")
+        body.push("    for item in $items { out.append(${write_child(m, children[0], "item")})? }\n")
         if t.kind == "Set" { body.push("    py.builtin(\"set\")?.call([out])?") } else { body.push("    out") }
         return body
     }
     if t.kind == "Map" {
         let body = "let out = py.dict()?\n    for k in v.keys_view() {\n"
         body.push("        let .Some(item) = v.get_view(k) else { fail py.runtime_error(\"map key disappeared\") }\n")
-        body.push("        out.set(fibrin_write_${children[0]}(k)?, fibrin_write_${children[1]}(item)?)?\n")
+        let key = write_child(m, children[0], "k")
+        let value = write_child(m, children[1], "item")
+        body.push("        out.set($key, $value)?\n")
         body.push("    }\n    out")
         return body
     }
     if t.kind == "Result" {
-        let on_error = if t.blood.ends_with(",py.Error>") { "fail e.clone()" }
-            else { "fail py.exception(kind, \"$$e\")" }
-        return "match v { .Ok(item) => fibrin_write_${children[0]}(item)?, .Err(e) => $on_error }"
+        let item = write_child(m, children[0], "item")
+        return "match v { .Ok(item) => $item, .Err(e) => ${result_error(m, t)} }"
     }
     write_scalar(t)
 }
@@ -121,7 +129,7 @@ fn emit_conversions(m: Module, mut out: str) {
             out.push("    ${read_type(m, t)}\n}\n")
         }
         if t.write {
-            let extra = if t.kind == "Result" { ", kind: str" } else { "" }
+            let extra = if t.fallible { ", kind: str" } else { "" }
             out.push("\npriv fn fibrin_write_$i(v: ${t.blood}$extra) -> py.Object needs { py.Python } fails { py.Error } {\n")
             out.push("    ${write_type(m, t)}\n}\n")
         }

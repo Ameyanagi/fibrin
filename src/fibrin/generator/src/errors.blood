@@ -1,0 +1,93 @@
+namespace fibrin_gen
+
+// Use the same exception definition for failures raised with 'fail' and
+// errors returned in a Result, even inside a tuple or a collection.
+priv fn exception_for(m: Module, ty: str) -> Option<u64> {
+    for i in 0..m.exceptions.len() {
+        if m.exceptions[i].symbol == ty { return .Some(i) }
+    }
+    .None
+}
+
+priv fn variant_arms(exc: ExceptionDef, prefix: str, kind: str) -> str {
+    let out = ""
+    let displayable: Vec<str> = [
+        "str", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+    ]
+    for v in exc.variants {
+        let args = ""
+        let values = ""
+        let named = !v.fields.is_empty()
+        let message = ""
+        for i in 0..v.args.len() {
+            let pattern = if named { "r#${v.fields[i]}: " } else { "" }
+            if displayable.contains(v.args[i]) {
+                append_arg(mut args, "${pattern}detail$i")
+                append_arg(mut values, "$$detail$i")
+                if named && v.fields[i] == "message" && v.args[i] == "str" {
+                    message = "detail$i"
+                }
+            } else {
+                append_arg(mut args, "${pattern}_")
+                append_arg(mut values, "...")
+            }
+        }
+        let pattern = if named { " { $args }" } else if args.is_empty() { "" } else { "($args)" }
+        let msg = if !message.is_empty() { message.clone() }
+            else if v.args.len() == 1 && v.args[0] == "str" { "detail0" }
+            else if values.is_empty() { "\"${v.name}\"" }
+            else { "\"${v.name}($values)\"" }
+        out.push("$prefix.r#${v.name}$pattern => fail py.exception($kind, $msg), ")
+    }
+    out
+}
+
+fn checked_call(m: Module, f: Function) -> str {
+    let call = call_expression(m, f)
+    if f.failures.is_empty() { return call }
+    if f.failures.len() == 1 && f.failures[0] == "py.Error" { return "$call?" }
+    let arms = ""
+    let fallback = false
+    let propagate = false
+    let other = if f.error.is_empty() { "RuntimeError" } else { f.error.clone() }
+    for failure in f.failures {
+        if failure == "py.Error" {
+            propagate = true
+            continue
+        }
+        let .Some(i) = exception_for(m, failure) else { fallback = true; continue }
+        let exc = m.exceptions[i]
+        let kind = if f.error.is_empty() { exc.name } else { f.error }
+        if f.show_error && f.failures.len() == 1 {
+            other = kind.clone()
+            fallback = true
+        } else if !exc.variants.is_empty() {
+            arms.push(variant_arms(exc, "r#$failure", "\"$kind\""))
+        } else if exc.message {
+            arms.push("r#$failure { message, .. } => fail py.exception(\"$kind\", message), ")
+        } else {
+            arms.push("r#$failure { .. } => fail py.exception(\"$kind\", \"${f.name} failed\"), ")
+        }
+    }
+    if fallback {
+        if f.show_error { arms.push("e => fail py.exception(\"$other\", \"$$e\")") }
+        else { arms.push("_ => fail py.exception(\"$other\", \"${f.name} failed\")") }
+    } else if propagate { arms.push("_ => ?") }
+    "$call catch { $arms }"
+}
+
+fn result_error(m: Module, t: Type) -> str {
+    if t.failure == "py.Error" { return "fail e.clone()" }
+    let fallback = "RuntimeError"
+    let msg = if t.failure == "str" { "e" } else { "\"$$e\"" }
+    if exception_for(m, t.failure) is .Some(i) {
+        let exc = m.exceptions[i]
+        fallback = exc.name.clone()
+        if !exc.variants.is_empty() {
+            let arms = variant_arms(exc, "", "error_kind")
+            return "{ let error_kind = if kind.is_empty() { \"$fallback\" } else { kind.clone() }; match e { $arms } }"
+        }
+        msg = if exc.message { "e.message" } else { "\"$fallback\"" }
+    } else if t.failure == "()" { msg = "\"operation failed\"" }
+    "fail py.exception(if kind.is_empty() { \"$fallback\" } else { kind.clone() }, $msg)"
+}

@@ -141,14 +141,25 @@ static PyObject *fb_error_class(const uint8_t *text, size_t len) {
     return kind;
 }
 
+static PyObject *fb_exception_instance(FbRef ref) {
+    PyObject *value = fb_lookup(ref);
+    if (value && !PyExceptionInstance_Check(value)) {
+        PyErr_SetString(PyExc_TypeError, "expected an exception instance");
+        return NULL;
+    }
+    return value;
+}
+
+FbRef fb_exception_type(FbRef ref, const uint8_t *kind, size_t n) {
+    if (!ref) return fb_keep(fb_error_class(kind, n));
+    PyObject *value = fb_exception_instance(ref);
+    return value ? fb_keep(Py_NewRef((PyObject *)Py_TYPE(value))) : 0;
+}
+
 void fb_restore(FbRef ref, const uint8_t *kind, size_t n, const uint8_t *message, size_t len) {
     if (ref) {
-        PyObject *value = fb_lookup(ref);
+        PyObject *value = fb_exception_instance(ref);
         if (!value) return;
-        if (!PyExceptionInstance_Check(value)) {
-            PyErr_SetString(PyExc_TypeError, "expected an exception instance");
-            return;
-        }
         PyErr_Restore(Py_NewRef((PyObject *)Py_TYPE(value)), Py_NewRef(value),
                       PyException_GetTraceback(value));
         return;

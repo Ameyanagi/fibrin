@@ -1,0 +1,99 @@
+namespace fibrin_probe
+
+/// The input failed validation.
+/// @py(exception="ValueError", name="InputError")
+pub struct Invalid {
+    message: str
+    code: i64
+}
+
+/// @py(exception="LookupError")
+pub enum LookupIssue {
+    Absent
+    Unknown(str)
+    Index(i64)
+    Range(i64, i64)
+    Details { message: str, index: i64 }
+    Expired { id: u64, temporary: bool }
+}
+
+pub fn validate_and_call(n: i64, callback: py.Object) -> py.Object needs { py.Python } fails { Invalid, LookupIssue, py.Error } {
+    if n < 0 { fail Invalid { message: "negative argument", code: n } }
+    if n == 0 { fail LookupIssue.Absent }
+    if n == 1 { fail LookupIssue.Unknown("missing value") }
+    if n == 2 { fail LookupIssue.Index(n) }
+    if n == 3 { fail LookupIssue.Range(n, 5) }
+    if n == 5 { fail LookupIssue.Details { message: "invalid index", index: n } }
+    if n == 6 { fail LookupIssue.Expired { id: 6, temporary: false } }
+    callback.call([py.int(n)?])?
+}
+
+pub fn typed_result(n: i64) -> Result<i64, Invalid> {
+    if n < 0 { return .Err(Invalid { message: "negative value", code: n }) }
+    .Ok(n)
+}
+
+pub fn lookup_result(n: i64) -> Result<i64, LookupIssue> {
+    if n < 0 { return .Err(.Index(n)) }
+    .Ok(n)
+}
+
+/// @py(error="ArithmeticError", nogil)
+pub fn result_list(ok: bool) -> Vec<Option<(str, Result<i64, str>)>> {
+    if ok { [.Some(("answer", .Ok(42))), .None] }
+    else { [.None, .Some(("invalid", .Err("bad data")))] }
+}
+
+pub fn python_result(n: i64) -> Result<i64, py.Error> {
+    if n < 0 { .Err(py.value_error("invalid integer")) } else { .Ok(n) }
+}
+
+/// @py(nogil)
+pub fn checked_void(ok: bool) -> Result<(), str> {
+    if ok { .Ok(()) } else { .Err("no result") }
+}
+
+/// @py(error="IndexError")
+pub fn override_lookup(n: i64) -> i64 fails { LookupIssue } {
+    if n < 0 { fail LookupIssue.Index(n) }
+    n
+}
+
+pub fn classify_error(e: py.Error) -> (bool, bool, bool, str) needs { py.Python } fails { py.Error } {
+    (e.matches("InputError")?, e.matches("ValueError")?, e.matches("Exception")?, e.describe()?)
+}
+
+pub fn native_error(message: str) -> py.Error { py.exception("InputError", message) }
+
+pub fn match_native(name: str) -> bool needs { py.Python } fails { py.Error } {
+    native_error("input").matches(name)?
+}
+
+pub fn as_cause(callback: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    callback.call([]) catch {
+        e => {
+            let error = native_error("callback failed").with_cause(e)?
+            fail error.with_note("while calling the validator")?
+        },
+    }
+}
+
+pub struct Failure {
+    error: py.Error
+    history: Vec<py.Error>
+}
+
+pub fn Failure.reraise(f: Failure) fails { py.Error } { fail f.error.clone() }
+
+/// @py(skip)
+pub struct OutOfStock { left: u64 }
+
+impl std.Show for OutOfStock {
+    fn show(e: OutOfStock, mut out: str) { out.push("only ${e.left} items left") }
+}
+
+/// @py(show_error, error="StockError", nogil)
+pub fn reserve(n: u64) -> u64 fails { OutOfStock } {
+    if n > 5 { fail OutOfStock { left: 5 } }
+    5 - n
+}

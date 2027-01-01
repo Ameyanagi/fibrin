@@ -71,7 +71,10 @@ def run(
         else:
             message = p.stdout.strip()
         detail = "\n".join(s for s in [details, message] if s)
-        raise FibrinError(f"{Path(command[0]).name} exited with {p.returncode}\n{detail}")
+        name = Path(command[0]).name
+        if name.startswith("fibrin-gen-") and p.returncode == 1 and detail:
+            raise FibrinError(detail)
+        raise FibrinError(f"{name} exited with {p.returncode}\n{detail}")
     if verbose:
         if p.stderr:
             print(p.stderr.rstrip(), file=sys.stderr)

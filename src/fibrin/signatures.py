@@ -35,7 +35,8 @@ def split_top(text: str, delimiter: str = ",") -> list[str]:
     """Split outside generic arguments, quoted defaults and nested types."""
     parts: list[str] = []
     close: list[str] = []
-    quote = escaped = False
+    quote = ""
+    escaped = False
     start = 0
     pairs = {"<": ">", "(": ")", "[": "]", "{": "}"}
     for i, char in enumerate(text):
@@ -44,10 +45,10 @@ def split_top(text: str, delimiter: str = ",") -> list[str]:
                 escaped = False
             elif char == "\\":
                 escaped = True
-            elif char == '"':
-                quote = False
-        elif char == '"':
-            quote = True
+            elif char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
         elif char in pairs:
             close.append(pairs[char])
         elif close and char == close[-1]:
@@ -64,8 +65,25 @@ def split_top(text: str, delimiter: str = ",") -> list[str]:
     return parts
 
 
+def _directive_item(source: str) -> tuple[str, bool | str]:
+    """Parse one option, allowing flags on either side of a named option."""
+    if IDENT.fullmatch(source):
+        return source, True
+    name, sep, value = source.partition("=")
+    name = name.strip()
+    if not sep or not IDENT.fullmatch(name):
+        raise ValueError
+    value = value.strip()
+    if value in ("true", "false"):
+        return name, value == "true"
+    literal = ast.literal_eval(value)
+    if type(literal) not in (str, bool):
+        raise ValueError
+    return name, literal
+
+
 def directives(doc: str) -> tuple[str, dict]:
-    """Parse /// @py(nogil, name="...") without executing user text."""
+    """Read /// @py(nogil, name="...") without executing user text."""
     lines = []
     options: dict = {}
     for line in doc.splitlines():
@@ -73,29 +91,13 @@ def directives(doc: str) -> tuple[str, dict]:
             lines.append(line)
             continue
         line = line.strip()
-        expression = "py()" if line == "@py" else line[1:]
         try:
-            call = ast.parse(expression, mode="eval").body
-            if not (
-                isinstance(call, ast.Call)
-                and isinstance(call.func, ast.Name)
-                and call.func.id == "py"
-            ):
+            match = re.fullmatch(r"@py(?:\s*\((.*)\))?", line)
+            if match is None:
                 raise ValueError
             options["marked"] = True
-            values = []
-            for arg in call.args:
-                if not isinstance(arg, ast.Name):
-                    raise ValueError
-                values.append((arg.id, True))
-            for kw in call.keywords:
-                if kw.arg is None:
-                    raise ValueError
-                value = ast.literal_eval(kw.value)
-                if type(value) not in (str, bool):
-                    raise ValueError
-                values.append((kw.arg, value))
-            for key, value in values:
+            for item in split_top(match[1] or ""):
+                key, value = _directive_item(item)
                 if key in options:
                     raise FibrinError(f"repeated @py option {key!r}")
                 options[key] = value
@@ -111,6 +113,8 @@ def validate_options(options: dict, flags: str = "", strings: str = "", both: st
     string_keys = {"name", *strings.split()}
     for key, value in options.items():
         if key in both.split():
+            if isinstance(value, str) and not value:
+                raise FibrinError(f"@py({key}=...) needs a nonempty name")
             continue
         if key in flag_keys:
             if type(value) is not bool:
@@ -144,7 +148,11 @@ def parse_signature(sig: str) -> Declaration:
         raise FibrinError("expected a non-generic function. Use @py(skip) for Blood-only helpers")
     # The closing parenthesis is at depth zero relative to the input list.
     parts = split_top(sig[head.end() :], ")")
-    if len(parts) not in (1, 2):
+    if (
+        len(parts) not in (1, 2)
+        or not parts
+        or (len(parts) == 1 and not sig.rstrip().endswith(")"))
+    ):
         raise FibrinError(f"invalid function signature {sig!r}")
     params = []
     for param in split_top(parts[0]):
@@ -152,6 +160,8 @@ def parse_signature(sig: str) -> Declaration:
         if not sep:
             raise FibrinError(f"invalid parameter {param!r}")
         lhs_parts = lhs.strip().split()
+        if not lhs_parts:
+            raise FibrinError(f"missing parameter name in {param!r}")
         mode = " ".join(lhs_parts[:-1])
         if mode not in ("", "mut", "move"):
             raise FibrinError(f"unsupported argument modifier {mode!r}")
@@ -203,6 +213,10 @@ def blood_literal(value: object, ty: str) -> str:
             raise FibrinError("use a Blood default for strings with control characters")
         return json.dumps(value, ensure_ascii=False).replace("$", "$$")
     if type(value) is int and re.fullmatch("[iu](8|16|32|64)", ty):
+        bits = int(ty[1:])
+        low = -(1 << (bits - 1)) if ty[0] == "i" else 0
+        if not low <= value < low + (1 << bits):
+            raise FibrinError(f"default {value} is outside the {ty} range")
         return str(value)
     if (
         isinstance(value, (float, int))

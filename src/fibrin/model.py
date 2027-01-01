@@ -35,6 +35,8 @@ class Type:
     read: bool = False
     write: bool = False
     traced: bool = False
+    failure: str = ""
+    fallible: bool = False
 
 
 @dataclass
@@ -56,8 +58,8 @@ class Function:
     result: int
     owner: int = -1
     receiver: str = ""
-    failures: str = ""
-    error: str = "RuntimeError"
+    failures: list[str] = field(default_factory=list)
+    error: str = ""
     doc: str = ""
     nogil: bool = False
     asyncio: bool = False
@@ -84,10 +86,20 @@ class Class:
 
 
 @dataclass
+class ErrorVariant:
+    name: str
+    args: list[str]
+    fields: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ExceptionDef:
     name: str
     base: str
     doc: str
+    symbol: str = ""
+    message: bool = False
+    variants: list[ErrorVariant] = field(default_factory=list)
 
 
 @dataclass
@@ -108,6 +120,7 @@ _SCALAR = {
     "f32": "float",
     "f64": "float",
     "py.Object": "Any",
+    "py.Error": "BaseException",
     "py.Buffer": "Buffer",
     "std.bytes.Bytes": "bytes",
     "()": "None",
@@ -148,11 +161,12 @@ class Interface:
         self.class_ids: dict[str, int] = {}
         self.type_ids: dict[str, int] = {}
         self.names: set[tuple[int, str]] = {(-1, "__version__")}
-        self.errors: dict[str, str] = {}
         self.properties: dict[tuple[int, str], set[str]] = {}
         self.init = False
 
     def reserve(self, name: str, owner: int = -1) -> None:
+        if owner >= 0 and name in {"__class__", "__weakref__", "__dict__", "__new__"}:
+            raise FibrinError(f"{name} is reserved by Python. Choose a different export name")
         if (owner, name) in self.names:
             raise FibrinError(f"duplicate Python export {name!r}")
         self.names.add((owner, name))
@@ -212,7 +226,9 @@ class Interface:
                 raise FibrinError(f"invalid type {ty}")
             if kind == "Result":
                 child = self.resolve(raw[0])
-                return Type(ty, kind, self.mod.types[child].hint, [child])
+                return Type(
+                    ty, kind, self.mod.types[child].hint, [child], failure=self.local(raw[1])
+                )
             children = [self.resolve(t) for t in raw]
             parts = [self.mod.types[i] for i in children]
             body = ", ".join(t.blood for t in parts)
@@ -227,24 +243,42 @@ class Interface:
             f"unsupported public type {ty!r}. Use py.Object for dynamic objects or @py(skip) to hide a helper"
         )
 
-    def add_exception(self, name: str, base: str = "Exception", doc: str = "") -> None:
+    def add_exception(self, name: str, base: str = "Exception", doc: str = "") -> ExceptionDef:
         identifier(name, "exception name")
         if not _is_builtin_error(base):
             raise FibrinError(f"unknown exception base {base!r}")
         if _is_builtin_error(name):
             raise FibrinError(f"custom exception shadows Python's {name}")
         self.reserve(name)
-        self.mod.exceptions.append(ExceptionDef(name, base, doc))
+        exc = ExceptionDef(name, base, doc)
+        self.mod.exceptions.append(exc)
+        return exc
 
     def add_type(self, item: dict, doc: str, opts: dict) -> None:
-        validate_options(opts, "frozen subclass int_enum dict", "exception")
+        if "exception" in opts:
+            validate_options(opts, strings="exception")
+        elif item["kind"] == "enum":
+            validate_options(opts, "int_enum")
+        else:
+            validate_options(opts, "frozen subclass dict")
         symbol = item["name"].split(".")[-1]
         name = identifier(opts.get("name", python_name(symbol)))
-        if "exception" in opts:
-            self.add_exception(name, opts["exception"], doc)
-            self.errors[symbol] = name
-            return
         members = item.get("member_docs", [])
+        if "exception" in opts:
+            exc = self.add_exception(name, opts["exception"], doc)
+            exc.symbol = symbol
+            if item["kind"] == "enum":
+                for member in members:
+                    payload = member.get("ty", "")
+                    fields = []
+                    args = split_top(payload[1:-1]) if payload else []
+                    if payload.startswith("{"):
+                        fields = [part.partition(":")[0].strip() for part in args]
+                        args = [part.partition(":")[2].strip() for part in args]
+                    exc.variants.append(ErrorVariant(member["name"], args, fields))
+            else:
+                exc.message = any(p["name"] == "message" and p["ty"] == "str" for p in members)
+            return
         kind = "class"
         variants = []
         if item["kind"] == "enum":
@@ -273,6 +307,8 @@ class Interface:
 
     def parameters(self, raw: list[RawParam], opts: dict) -> list[Param]:
         custom = "signature" in opts
+        if custom and opts.get("kw_only"):
+            raise FibrinError("put '*' in the signature instead of combining signature and kw_only")
         if custom:
             params = python_signature(opts["signature"])
             if len(params) != len(raw):
@@ -325,6 +361,8 @@ class Interface:
         return result
 
     def add_property(self, fn: Function) -> None:
+        if fn.name == "__init__":
+            raise FibrinError("__init__ is reserved for the constructor")
         prop = (fn.owner, fn.name)
         mode = "get" if fn.kind in ("get", "read_field") else "set"
         if prop not in self.properties:
@@ -403,7 +441,7 @@ class Interface:
         Compute a fixed point so forward references and recursive types work.
         Private Blood-only fields without any py.Object need no conversion.
         """
-        roots = {"py.Object"}
+        roots = {"py.Object", "py.Error"}
         fields: dict[str, dict[str, str]] = {}
         while True:
             before = len(roots)
@@ -427,7 +465,12 @@ class Interface:
         # Children are interned before their parent type. Class references
         # have already been resolved above, independent of declaration order.
         for t in self.mod.types:
-            t.traced = t.blood in roots or any(self.mod.types[i].traced for i in t.children)
+            t.traced = (
+                t.blood in roots
+                or t.failure == "py.Error"
+                or any(self.mod.types[i].traced for i in t.children)
+            )
+            t.fallible = t.kind == "Result" or any(self.mod.types[i].fallible for i in t.children)
 
     def add_function(self, item: dict, doc: str, opts: dict) -> None:
         validate_options(
@@ -445,6 +488,9 @@ class Interface:
         name = identifier(opts.get("name", python_name(path[-1])))
         symbol = _symbol(item["name"])
         if item["kind"] == "const":
+            validate_options(opts)
+            if owner >= 0 and name == "__init__":
+                raise FibrinError("__init__ is reserved for the constructor")
             ty = item["sig"].split(":", 1)[-1].strip()
             self.reserve(name, owner)
             self.mod.functions.append(
@@ -459,6 +505,14 @@ class Interface:
                 )
             )
             return
+        modes = ["init", "constructor", "staticmethod", "classmethod", "getter", "setter"]
+        selected = [mode for mode in modes if opts.get(mode)]
+        if len(selected) > 1:
+            raise FibrinError(f"conflicting @py options {', '.join(selected)}")
+        if owner == -1 and selected and selected != ["init"]:
+            raise FibrinError(f"@py({selected[0]}) requires a method on an exported struct")
+        if owner >= 0 and opts.get("init"):
+            raise FibrinError("@py(init) requires a module-level function")
         sig: Declaration = parse_signature(item["sig"])
         if set(sig.needs) - {"py.Python"}:
             raise FibrinError(f"unsupported services {sig.needs}. Only py.Python can be supplied")
@@ -468,15 +522,21 @@ class Interface:
         kind = "function"
         if owner != -1:
             cls = self.mod.classes[owner]
-            if path[-1] == "new" or opts.get("constructor"):
+            constructor = opts.get("constructor") or (
+                path[-1] in ("new", "__new__") and not selected
+            )
+            if constructor:
+                if "name" in opts:
+                    raise FibrinError("rename the class to change the constructor name")
                 if self.local(sig.result) != cls.symbol and not self.local(sig.result).startswith(
                     f"Result<{cls.symbol},"
                 ):
                     raise FibrinError(f"constructor must return {cls.symbol}")
                 kind, name = "constructor", "__init__"
             elif opts.get("classmethod"):
-                if not sig.params or sig.params.pop(0).ty != "py.Object":
+                if not sig.params or sig.params[0].ty != "py.Object" or sig.params[0].mode:
                     raise FibrinError("a classmethod needs a first parameter of type py.Object")
+                sig.params.pop(0)
                 kind, receiver = "classmethod", "class"
             elif (
                 not opts.get("staticmethod")
@@ -504,6 +564,10 @@ class Interface:
                     )
             else:
                 kind = "static"
+            if kind != "constructor" and name == "__init__":
+                raise FibrinError(
+                    f"use {cls.symbol}.new or @py(constructor) to construct a native instance"
+                )
         elif opts.get("init"):
             if self.init or sig.params or sig.result != "()":
                 raise FibrinError("expected one zero-argument @py(init) function returning ()")
@@ -515,21 +579,22 @@ class Interface:
         if (opts.get("getter") or opts.get("setter")) and kind not in ("get", "set"):
             raise FibrinError("a property needs an instance receiver")
         args = self.parameters(sig.params, opts)
-        failures = ""
-        if sig.failures:
-            failures = (
-                "python"
-                if sig.failures == ["py.Error"]
-                else ("mixed" if "py.Error" in sig.failures else "other")
+        failures = [self.local(e) for e in sig.failures]
+        unmapped = set(failures) - {e.symbol for e in self.mod.exceptions} - {"py.Error"}
+        if unmapped and "py.Error" in failures:
+            types = ", ".join(sorted(unmapped))
+            raise FibrinError(
+                f'mark {types} with @py(exception="Exception") or handle it in Blood '
+                "to propagate py.Error unchanged"
             )
-        error_types = [self.local(e) for e in sig.failures if e != "py.Error"]
-        default_error = (
-            self.errors.get(error_types[0], "RuntimeError")
-            if len(error_types) == 1
-            else "RuntimeError"
-        )
-        error = identifier(opts.get("error", default_error), "exception name")
-        if not _is_builtin_error(error) and not any(e.name == error for e in self.mod.exceptions):
+        if opts.get("show_error") and (len(failures) != 1 or failures[0] == "py.Error"):
+            raise FibrinError("show_error needs one Blood failure type implementing std.Show")
+        error = identifier(opts["error"], "exception name") if "error" in opts else ""
+        if (
+            error
+            and not _is_builtin_error(error)
+            and not any(e.name == error for e in self.mod.exceptions)
+        ):
             self.add_exception(error)
         fn = Function(
             symbol,
@@ -558,7 +623,10 @@ class Interface:
         for item in items:
             try:
                 doc, opts = directives(item.get("doc", ""))
-                if opts.get("skip") or (self.explicit and not opts.get("marked")):
+                if opts.get("skip"):
+                    validate_options(opts)
+                    continue
+                if self.explicit and not opts.get("marked"):
                     continue
                 if item["kind"] in ("struct", "enum"):
                     self.add_type(item, doc, opts)

@@ -1,0 +1,60 @@
+namespace fibrin_gen
+
+// A Python slot bypasses the regular signature binder at the call site.
+// Check what CPython can actually pass before emitting any source files.
+priv fn positional_count(name: str) -> Option<u64> {
+    if binary_method(name) { return .Some(1) }
+    for entry in unary_methods() {
+        if name == "__${entry.method}__" { return .Some(0) }
+    }
+    let no_args: Vec<str> = ["__len__", "__bool__", "__hash__", "__enter__", "__aenter__"]
+    if no_args.contains(name) { return .Some(0) }
+    let one: Vec<str> = [
+        "__contains__", "__getitem__", "__delitem__", "__getattribute__",
+        "__getattr__", "__delattr__", "__delete__",
+    ]
+    if one.contains(name) { return .Some(1) }
+    let two: Vec<str> = ["__setitem__", "__setattr__", "__get__", "__set__"]
+    if two.contains(name) { return .Some(2) }
+    if name == "__exit__" || name == "__aexit__" { return .Some(3) }
+    .None
+}
+
+priv fn expected_result(name: str) -> str {
+    if name == "__len__" || name == "__hash__" || name == "__int__" || name == "__index__" { return "int" }
+    if name == "__str__" || name == "__repr__" { return "str" }
+    if name == "__bool__" { return "bool" }
+    if name == "__float__" { return "float" }
+    ""
+}
+
+fn protocol_error(m: Module) -> str {
+    for f in m.functions {
+        if f.owner < 0 || !f.name.starts_with("__") || !f.name.ends_with("__") { continue }
+        let position = "${m.classes[f.owner.to_u64()].name}.${f.name}"
+        if f.name == "__call__" && f.kind != "method" {
+            return "$position needs an instance receiver"
+        }
+        let .Some(count) = positional_count(f.name) else { continue }
+        if f.kind != "method" { return "$position needs an instance receiver" }
+        let pow = f.name == "__pow__" || f.name == "__ipow__" || f.name == "__rpow__"
+        if pow && f.args.len() == 2 {
+            if f.args[1].fallback.is_empty() { return "$position needs an optional modulus" }
+        } else if f.args.len() != count {
+            if count == 0 { return "$position takes no arguments after the receiver" }
+            if count == 1 { return "$position expects one positional argument after the receiver" }
+            return "$position expects $count positional arguments after the receiver"
+        }
+        for p in f.args {
+            if p.kind != "normal" && p.kind != "pos" {
+                return "$position accepts only positional arguments"
+            }
+        }
+        let required = expected_result(f.name)
+        let actual = m.types[f.result].hint
+        if !required.is_empty() && actual != "Any" && actual != required {
+            return "$position must return $required, got $actual"
+        }
+    }
+    ""
+}

@@ -12,6 +12,8 @@ pub struct Type {
     read: bool
     write: bool
     traced: bool
+    failure: str
+    fallible: bool
 }
 
 @derive(std.Json)
@@ -33,7 +35,7 @@ pub struct Function {
     result: u64
     owner: i64
     receiver: str
-    failures: str
+    failures: Vec<str>
     error: str
     doc: str
     nogil: bool
@@ -61,10 +63,20 @@ pub struct Class {
 }
 
 @derive(std.Json)
+pub struct ErrorVariant {
+    name: str
+    args: Vec<str>
+    fields: Vec<str>
+}
+
+@derive(std.Json)
 pub struct ExceptionDef {
     name: str
     base: str
     doc: str
+    symbol: str
+    message: bool
+    variants: Vec<ErrorVariant>
 }
 
 @derive(std.Json)

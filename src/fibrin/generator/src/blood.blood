@@ -30,16 +30,6 @@ fn call_expression(m: Module, f: Function) -> str {
     "${f.symbol}($args)"
 }
 
-fn checked_call(m: Module, f: Function) -> str {
-    let call = call_expression(m, f)
-    if f.failures == "" { return call }
-    if f.failures == "python" { return "$call?" }
-    let arm = if f.failures == "mixed" { "py.Error { .. } => ?, " } else { "" }
-    let rest = if f.show_error { "e => fail py.exception(\"${f.error}\", \"$$e\")" }
-        else { "_ => fail py.exception(\"${f.error}\", \"${f.name} failed\")" }
-    "$call catch { $arm$rest }"
-}
-
 fn emit_body(m: Module, f: Function, mut out: str) {
     let call = checked_call(m, f)
     let kind = m.types[f.result].kind
@@ -55,7 +45,7 @@ fn emit_body(m: Module, f: Function, mut out: str) {
         else { out.push("    py.none()?\n") }
         return
     }
-    let extra = if kind == "Result" { ", \"${f.error}\"" } else { "" }
+    let extra = if m.types[f.result].fallible { ", \"${f.error}\"" } else { "" }
     let next = f.kind == "method" && f.name == "__next__" && kind == "Option"
     if f.nogil {
         out.push("    let result = {\n        FibrinThread.release()\n        defer FibrinThread.acquire()\n        $call\n    }\n")
@@ -63,7 +53,7 @@ fn emit_body(m: Module, f: Function, mut out: str) {
     if next {
         // Only .None ends iteration. .Some(py.none()?) is a value.
         out.push("    let .Some(item) = result else { fail py.stop_iteration() }\n")
-        out.push("    fibrin_write_${m.types[f.result].children[0]}(item)?\n")
+        out.push("    fibrin_write_${m.types[f.result].children[0]}(item$extra)?\n")
     } else if f.nogil {
         out.push("    fibrin_write_${f.result}(result$extra)?\n")
     } else {

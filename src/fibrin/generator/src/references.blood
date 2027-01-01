@@ -6,6 +6,7 @@ priv fn trace_value(m: Module, index: u64, expr: str) -> str {
     let t = m.types[index]
     if !t.traced { return "" }
     if t.kind == "py.Object" { return "refs.keep($expr)" }
+    if t.kind == "py.Error" { return "if $expr.value() is .Some(obj) { refs.keep(obj) }" }
     if t.kind == "class" { return "fibrin_trace_class_${t.tag}($expr, mut refs)" }
     "fibrin_trace_$index($expr, mut refs)"
 }
@@ -14,7 +15,12 @@ priv fn trace_container(m: Module, t: Type, mut out: str) {
     let children = t.children
     if t.kind == "Option" || t.kind == "Result" {
         let tag = if t.kind == "Option" { "Some" } else { "Ok" }
-        out.push("    if v is .$tag(item) { ${trace_value(m, children[0], "item")} }\n")
+        if m.types[children[0]].traced {
+            out.push("    if v is .$tag(item) { ${trace_value(m, children[0], "item")} }\n")
+        }
+        if t.failure == "py.Error" {
+            out.push("    if v is .Err(e) { if e.value() is .Some(obj) { refs.keep(obj) } }\n")
+        }
     } else if t.kind == "Vec" || t.kind == "Set" {
         let items = if t.kind == "Set" { "v.items_view()" } else { "v" }
         out.push("    for item in $items { ${trace_value(m, children[0], "item")} }\n")
@@ -49,7 +55,7 @@ fn emit_visitors(m: Module, mut out: str) {
     }
     for i in 0..m.types.len() {
         let t = m.types[i]
-        if !t.traced || t.kind == "class" || t.kind == "py.Object" { continue }
+        if !t.traced || t.kind == "class" || t.kind == "py.Object" || t.kind == "py.Error" { continue }
         out.push("\npriv fn fibrin_trace_$i(v: ${t.blood}, mut refs: py.References) {\n")
         trace_container(m, t, mut out)
         out.push("}\n")

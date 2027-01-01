@@ -71,6 +71,8 @@ The generated wrapper converts arguments first, calls the Blood function, then c
 
 A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
 
+Use `Result<T, E>` or `fails { E }` to raise an exception. Mark a Blood error type with `/// @py(exception="ValueError")` to expose a custom Python exception derived from `ValueError`. The [error guide](docs/errors.md) covers nested results, callback tracebacks, chaining and exception notes.
+
 ### Holding a Python callback
 
 ```rust

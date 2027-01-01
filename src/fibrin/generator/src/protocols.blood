@@ -30,14 +30,17 @@ priv fn comparisons() -> Vec<str> {
     ["__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__"]
 }
 
-fn Function.operator(f: Function) -> bool {
-    if f.kind != "method" || !f.name.starts_with("__") { return false }
-    if comparisons().contains(f.name) { return true }
+priv fn binary_method(name: str) -> bool {
+    if comparisons().contains(name) { return true }
     for entry in numeric() {
         let op = entry.method
-        if f.name == "__${op}__" || f.name == "__r${op}__" || f.name == "__i${op}__" { return true }
+        if name == "__${op}__" || name == "__r${op}__" || name == "__i${op}__" { return true }
     }
     false
+}
+
+fn Function.operator(f: Function) -> bool {
+    f.kind == "method" && f.name.starts_with("__") && binary_method(f.name)
 }
 
 fn Function.inplace(f: Function) -> bool {
@@ -67,8 +70,8 @@ priv fn add_slot(mut slots: str, slot: str, entry: str) {
     slots.push("    {$slot, $entry},\n")
 }
 
-priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
-    let unary = [
+priv fn unary_methods() -> Vec<Slot> {
+    [
         Slot { method: "repr", slot: "Py_tp_repr" },
         Slot { method: "str", slot: "Py_tp_str" },
         Slot { method: "iter", slot: "Py_tp_iter" },
@@ -84,7 +87,10 @@ priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
         Slot { method: "index", slot: "Py_nb_index" },
         Slot { method: "float", slot: "Py_nb_float" },
     ]
-    for entry in unary {
+}
+
+priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
+    for entry in unary_methods() {
         let .Some(i) = method(m, tag, "__${entry.method}__") else { continue }
         out.push("static PyObject *unary_$i(PyObject *self) {\n")
         out.push("    return wrap_$i(self, NULL, NULL);\n")

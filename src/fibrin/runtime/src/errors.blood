@@ -3,7 +3,7 @@ namespace py
 /// An exception from CPython keeps its original type, value and traceback.
 /// Blood errors can be constructed without access to the Python interpreter.
 pub struct Error {
-    priv cause: u64 = 0
+    priv instance_id: u64 = 0
     kind: str
     message: str
 }
@@ -25,17 +25,43 @@ pub fn type_error(message: str) -> Error { exception("TypeError", message) }
 pub fn runtime_error(message: str) -> Error { exception("RuntimeError", message) }
 pub fn index_error(message: str) -> Error { exception("IndexError", message) }
 pub fn key_error(message: str) -> Error { exception("KeyError", message) }
+pub fn attribute_error(message: str) -> Error { exception("AttributeError", message) }
+pub fn import_error(message: str) -> Error { exception("ImportError", message) }
+pub fn os_error(message: str) -> Error { exception("OSError", message) }
+pub fn not_implemented_error(message: str) -> Error { exception("NotImplementedError", message) }
 pub fn overflow_error(message: str) -> Error { exception("OverflowError", message) }
 pub fn stop_iteration() -> Error { exception("StopIteration", "") }
 
+priv fn captured(instance_id: u64) -> Error {
+    Error { instance_id, kind: "PythonError", message: "exception in Python" }
+}
+
 priv fn capture() -> Error needs { Python } {
-    let cause = Python.capture()
-    Error { cause, kind: "PythonError", message: "exception in Python" }
+    captured(Python.capture())
+}
+
+/// Turn an existing Python exception into a failure without formatting it.
+pub fn Object.as_error(o: Object) -> Error needs { Python } fails { Error } {
+    let _ = checked(Python.exception_type(o.id, ""))?
+    captured(o.id)
 }
 
 /// Available for an error originating in Python, including a callback failure.
 pub fn Error.value(e: Error) -> Option<Object> {
-    if e.cause == 0 { .None } else { .Some(Object { id: e.cause }) }
+    if e.instance_id == 0 { .None } else { .Some(Object { id: e.instance_id }) }
+}
+
+/// Resolve extension-defined and builtin exceptions in this interpreter.
+pub fn Error.type_object(e: Error) -> Object needs { Python } fails { Error } {
+    checked(Python.exception_type(e.instance_id, e.kind))?
+}
+
+/// Get a Python exception instance, creating one for a Blood failure.
+pub fn Error.as_object(e: Error) -> Object needs { Python } fails { Error } {
+    if e.value() is .Some(o) { return o }
+    let cls = e.type_object()?
+    if e.kind == "StopIteration" && e.message.is_empty() { return cls.call([])? }
+    cls.call([string(e.message)?])?
 }
 
 pub fn Error.describe(e: Error) -> str needs { Python } fails { Error } {
@@ -44,11 +70,24 @@ pub fn Error.describe(e: Error) -> str needs { Python } fails { Error } {
 }
 
 pub fn Error.matches(e: Error, name: str) -> bool needs { Python } fails { Error } {
-    if e.value() is .Some(o) { return o.is_instance(builtin(name)?)? }
-    e.kind == name
+    let cls = checked(Python.exception_type(0, name))?
+    builtin("issubclass")?.call([e.type_object()?, cls])?.as_bool()?
+}
+
+/// Equivalent to raising this exception from the supplied cause.
+pub fn Error.with_cause(e: Error, cause: Error) -> Error needs { Python } fails { Error } {
+    let value = e.as_object()?
+    value.setattr("__cause__", cause.as_object()?)?
+    captured(value.id)
+}
+
+pub fn Error.with_note(e: Error, note: str) -> Error needs { Python } fails { Error } {
+    let value = e.as_object()?
+    let _ = value.method("add_note", [string(note)?])?
+    captured(value.id)
 }
 
 pub fn Error.raise(e: Error) -> u64 needs { Python } {
-    Python.restore(e.cause, e.kind, e.message)
+    Python.restore(e.instance_id, e.kind, e.message)
     0
 }
