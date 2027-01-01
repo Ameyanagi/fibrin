@@ -11,7 +11,7 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .errors import FibrinError
@@ -73,6 +73,7 @@ class Build:
     release: bool = True
     strip: bool = False
     offline: bool = False
+    _compiled: Module | None = field(default=None, init=False)
 
     @property
     def package(self) -> Path:
@@ -184,18 +185,17 @@ class Build:
 
     def compile(self, target: Target) -> Artifact:
         p = self.project
-        if p.metadata.requires_python and not p.metadata.requires_python.contains(
-            ".".join(map(str, target.version)), prereleases=True
-        ):
-            raise FibrinError(f"{p.metadata.name} requires Python {p.metadata.requires_python}")
+        p.check_interpreter(target)
         flags = target.extension_flags(p.abi3, p.leaf, self.work, self.strip)
         if p.gil_used:
             flags.append("-DFIBRIN_GIL_USED=1")
-        spec = self.generate()
-        self.archive()
+        if self._compiled is None:
+            spec = self.generate()
+            self.archive()
+            self._compiled = spec
         native = self.work / (p.leaf + target.suffix(p.abi3))
         link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
-        return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
+        return Artifact(native, self.work / "interface.pyi", self._compiled, target.tag(p.abi3))
 
 
 @contextmanager

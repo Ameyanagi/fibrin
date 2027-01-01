@@ -20,8 +20,9 @@ from pathlib import Path
 from packaging.tags import parse_tag
 
 from . import __version__
-from .compiler import Artifact, build_dir
+from .compiler import Artifact, Build, build_dir
 from .errors import FibrinError
+from .portability import linux_policy, repair
 from .project import Project, contained, files, ignored
 from .toolchain import Target
 
@@ -75,7 +76,12 @@ def metadata_files(project: Project, tag: str) -> dict[str, bytes]:
 
 
 def prepare_metadata(project: Project, target: Target, dest: Path) -> str:
+    project.check_interpreter(target)
     for name, data in metadata_files(project, target.tag(project.abi3)).items():
+        # A portable archive's final platform tags depend on ELF inspection.
+        # Generate WHEEL alongside RECORD after the platform check.
+        if name == "WHEEL" and linux_policy(project.compatibility, target):
+            continue
         path = dest / project.dist_info / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -166,6 +172,68 @@ def _zip(
         put(last, record.getvalue().encode(), track=False)
 
 
+def _repack(project: Project, source: Path, dest: Path) -> None:
+    """Normalize timestamps and rebuild RECORD after a binary repair."""
+    contents: dict[str, Path | bytes] = {}
+    metadata: dict[str, bytes] = {}
+    prefix = project.dist_info + "/"
+    with zipfile.ZipFile(source) as archive:
+        for entry in archive.infolist():
+            if entry.is_dir():
+                continue
+            name = entry.filename
+            if name.startswith(prefix):
+                metadata[name.removeprefix(prefix)] = archive.read(entry)
+            else:
+                contents[name] = archive.read(entry)
+    if not {"WHEEL", "METADATA"}.issubset(metadata):
+        raise FibrinError("repaired wheel lost distribution metadata")
+    _zip(dest, project, contents, metadata)
+
+
+def _wheel(
+    build: Build,
+    target: Target,
+    dest: Path,
+    *,
+    editable: bool = False,
+    metadata_directory: Path | None = None,
+) -> Path:
+    project = build.project
+    policy = None if editable else linux_policy(project.compatibility, target)
+    artifact = build.compile(target)
+    path = dest / f"{project.basename}-{artifact.tag}.whl"
+    metadata = metadata_files(project, artifact.tag)
+    if metadata_directory:
+        directory = metadata_directory.resolve()
+        if (directory / project.dist_info).is_dir():
+            directory /= project.dist_info
+        if not (directory / "METADATA").is_file():
+            raise FibrinError(f"prepared metadata is missing from {directory}")
+        for file in files(directory, directory):
+            metadata[file.relative_to(directory).as_posix()] = file.read_bytes()
+    contents = _wheel_contents(project, artifact)
+    if editable:
+        contents = _editable(project, artifact, contents)
+    if policy:
+        local = build.work / path.name
+        _zip(local, project, contents, metadata)
+        repaired = repair(
+            local,
+            build.work / ("repaired-" + artifact.tag),
+            project.compatibility,
+            policy,
+            verbose=build.verbose,
+        )
+        path = dest / repaired.name
+        with atomic_output(path) as temp:
+            _repack(project, repaired, temp)
+    else:
+        with atomic_output(path) as temp:
+            _zip(temp, project, contents, metadata)
+    return path
+
+
 def wheel(
     project: Project,
     target: Target,
@@ -176,23 +244,30 @@ def wheel(
     **build_options: bool,
 ) -> Path:
     with build_dir(project, **build_options) as build:
-        artifact = build.compile(target)
-        path = dest / f"{project.basename}-{artifact.tag}.whl"
-        metadata = metadata_files(project, artifact.tag)
-        if metadata_directory:
-            directory = metadata_directory.resolve()
-            if (directory / project.dist_info).is_dir():
-                directory /= project.dist_info
-            if not (directory / "METADATA").is_file():
-                raise FibrinError(f"prepared metadata is missing from {directory}")
-            for file in files(directory, directory):
-                metadata[file.relative_to(directory).as_posix()] = file.read_bytes()
-        contents = _wheel_contents(project, artifact)
-        if editable:
-            contents = _editable(project, artifact, contents)
-        with atomic_output(path) as temp:
-            _zip(temp, project, contents, metadata)
-        return path
+        return _wheel(build, target, dest, editable=editable, metadata_directory=metadata_directory)
+
+
+def wheels(
+    project: Project, targets: list[Target], dest: Path, **build_options: bool
+) -> list[Path]:
+    """Compile Blood once, then link and package each distinct ABI."""
+    distinct: dict[str, Target] = {}
+    for target in targets:
+        project.check_interpreter(target)
+        linux_policy(project.compatibility, target)
+        tag = target.tag(project.abi3)
+        if tag not in distinct or target.version < distinct[tag].version:
+            distinct[tag] = target
+    with build_dir(project, **build_options) as build:
+        if len(distinct) == 1:
+            return [_wheel(build, next(iter(distinct.values())), dest)]
+        # Finish all compilations and audits before replacing any previous
+        # artifacts that a user might already have in their output directory.
+        staged = [_wheel(build, t, build.work / "output") for t in distinct.values()]
+        for path in staged:
+            with atomic_output(dest / path.name) as temp:
+                shutil.copyfile(path, temp)
+        return [dest / path.name for path in staged]
 
 
 def _sources(p: Project) -> list[Path]:

@@ -143,12 +143,14 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 
 The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects currently reference Fibrin's Git branch for isolated builds. Pin a tested commit for reproducible builds.
 
+For multi-interpreter builds, mixed projects, portable Linux wheels and Python build settings, see [Build and distribute an extension](docs/packaging.md).
+
 ## Current coverage
 
 - Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, fieldless enums, structs, and dynamic Python objects.
 - Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
 - Standard CPython stable ABI from 3.11, version-specific builds, free-threaded CPython, and per-interpreter state.
-- Native builds only. Linux wheels carry a local platform tag and need a portability audit before distribution on PyPI. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage are outside this first implementation.
+- Native Linux and Apple Silicon builds. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
 
 ## Development
 

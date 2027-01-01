@@ -1,0 +1,119 @@
+# Build and distribute an extension
+
+A consumer needs a compatible Python interpreter and a wheel for their platform. Blood and Clang are build tools. A normal wheel contains the extension, type stubs and Python distribution metadata. A mixed wheel also contains your Python package and its data files.
+
+## Start with one module
+
+```sh
+fibrin new tally
+cd tally
+fibrin test
+fibrin build --release --sdist
+```
+
+The project contains `src/lib.blood` and `pyproject.toml`. Add public functions to the generated namespace. Use `fibrin check` to check your Blood code and the bindings, `fibrin stubgen -o typings` to inspect the generated Python interface, and `fibrin develop` to install an editable build in a virtual environment. Rebuild after changing Blood code.
+
+The build backend is `fibrin.backend`. The generated `[build-system]` table installs Fibrin from GitHub for isolated builds. You can pin the Git dependency to a commit. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
+
+## Add a Python package
+
+```sh
+fibrin new tally-tools --mixed
+cd tally-tools
+fibrin develop
+python -c 'from tally_tools import add; print(add(19, 23))'
+```
+
+The distribution name is `tally-tools`. Python imports `tally_tools`. Its `__init__.py` imports `add` from the native module `tally_tools._native`. This keeps the public Python API separate from the low-level functions.
+
+```text
+tally-tools/
+    pyproject.toml
+    src/lib.blood
+    python/tally_tools/__init__.py
+    tests/test_add.py
+```
+
+Fibrin includes files under `python/`. An existing `python/tally_tools/_native.pyi` or `python/tally_tools/py.typed` takes precedence over a generated file. Python changes to existing files are visible immediately after `develop`. Run `develop` again after adding files or rebuilding native code. The editable wheel points into `.fibrin/editable/` in the source tree. Distribute an ordinary wheel to other machines.
+
+## Choose interpreters and ABIs
+
+```sh
+fibrin build --release -i 3.11 -i 3.14 -i 3.14t
+fibrin build --release --no-abi3 -i /path/to/python
+fibrin build --release -i 3.14 --abi3-min 3.12
+fibrin build --release -i 3.15 --abi3t
+```
+
+Pass `-i` once per installed interpreter. The first example needs two wheels. Both standard builds can use the same `cp311-abi3` extension. The free-threaded build gets a `cp314-cp314t` wheel. Fibrin compiles the Blood archive once and links each distinct target. This is a native build. All selected interpreters must run on the current machine and have headers installed.
+
+| Option | `[tool.fibrin]` value | Wheel |
+| --- | --- | --- |
+| Default | omit `abi3` | `cp311-abi3` on standard Python, version-specific on free-threaded Python |
+| `--no-abi3` | `abi3 = false` | Selected interpreter and build mode |
+| `--abi3` | `abi3 = true` | Standard CPython 3.11+ |
+| `--abi3-min 3.12` | `abi3 = "3.12"` | Standard CPython 3.12+, including the per-interpreter GIL slot |
+| `--abi3t` | `abi3 = "3.15t"` | `cp315-abi3.abi3t` for standard and free-threaded CPython 3.15+ |
+
+Minimum stable ABI versions from 3.11 through 3.15 are supported. The target headers must be at least as new as the minimum. The Python package's `requires-python` constraint also applies. A dual-ABI build uses CPython 3.15's module export slots and relative instance storage. See [Python stable ABI documentation](https://docs.python.org/3/c-api/stable.html).
+
+## Build Linux wheels for distribution
+
+Install the optional repair tools in the environment running the CLI. Isolated Python builds install them automatically when you request a portable Linux policy.
+
+```sh
+python -m pip install 'auditwheel>=6.8' patchelf
+fibrin build --release --compatibility manylinux
+fibrin build --release --compatibility manylinux_2_34
+```
+
+The default `native` build uses a local platform tag. With `manylinux`, Fibrin asks [auditwheel](https://github.com/pypa/auditwheel) to inspect the ELF binaries, bundle eligible external dependencies and choose a compatible tag. An explicit policy requests a particular minimum libc version. If the binary uses symbols newer than the requested version, the build fails. Use a suitable older build environment for broader compatibility. Review the redistribution terms for any libraries included in a repaired wheel.
+
+`pypi` selects automatic policy repair on Linux and keeps the native macOS deployment target on macOS. `linux` explicitly requests a local Linux wheel. The frontend also accepts `musllinux` policies for compatible systems. The tested Linux toolchains use glibc.
+
+## Configure a project
+
+Use standard static [Python project metadata](https://packaging.python.org/en/latest/specifications/pyproject-toml/) for the name, version, dependencies, entry points, readme and license files. Build options go under `[tool.fibrin]`.
+
+```toml
+[tool.fibrin]
+module-name = "tally_tools._native"
+namespace = "tally_tools"
+source = "src"
+python-source = "python"
+toolchain = "0.0.28"
+compatibility = "pypi"
+include = ["tests", "docs/*.md"]
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `module-name` | Importable native module name. Dots place the extension inside a package. |
+| `namespace` | Blood namespace to scan for exported declarations. |
+| `source` | A Blood source file or a source directory. Defaults to `src`. |
+| `python-source` | Directory of Python packages. Defaults to `python`. |
+| `toolchain` | Blood toolchain version. |
+| `manifest-path` | Select a `package.blood` containing FFI permission for `fb_*` symbols. |
+| `doc` | Override the extension module docstring. |
+| `explicit = true` | Export only declarations marked with `/// @py` or `/// @py(...)`. |
+| `gil-used = true` | Request the GIL if a native dependency relies on it. |
+| `abi3` | Select a stable ABI minimum or an interpreter-specific build. |
+| `compatibility` | Choose a native or audited portable platform tag. |
+| `include` | Additional project-relative paths or glob patterns for the source distribution. |
+
+Paths must stay within the project tree. The source package includes the project file, Blood and Python sources, selected manifest and lockfile, readme, license files and any selected extra inputs. Use `include` for tests, examples or documentation. The build never needs to write generated Blood bindings into your source directory.
+
+## Reproducibility and release checks
+
+Set `SOURCE_DATE_EPOCH` to a nonnegative Unix timestamp to control archive timestamps. Without it, Fibrin uses the earliest representable timestamps in the archive formats. Pin dependencies and the compiler for reproducibility. Set `BLOOD_JOBS` to control compiler parallelism. Use `--offline` to disable Blood dependency downloads. Python's build frontend controls its own dependency installation.
+
+```sh
+python -m pip wheel . -w dist -Ccompatibility=manylinux -Cstrip=true
+python -m pip install -e . -Crelease=false
+python -m pip install twine abi3audit
+fibrin publish --dry-run
+```
+
+The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. `fibrin publish --dry-run` builds release artifacts and runs Twine's strict checks when available. It uploads nothing. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
+
+Use `abi3audit --strict -v path/to/your.whl` with stable ABI wheels and test the installed wheel in a clean environment. Check the exact files you intend to publish. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.

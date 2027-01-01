@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import __version__
 from .compiler import build_dir
-from .distribution import atomic_output, sdist, wheel
+from .distribution import atomic_output, sdist, wheel, wheels
 from .embedding import embed, script_project
 from .errors import FibrinError
 from .project import TOOLCHAIN, Project, cache_dir
@@ -23,11 +23,17 @@ from .scaffold import create
 from .toolchain import Target, blood_env, blood_executable, cc_command, run
 
 
-def _common(p: argparse.ArgumentParser) -> None:
+def _common(p: argparse.ArgumentParser, *, multiple: bool = False) -> None:
     p.add_argument("-r", "--release", action="store_true", help="optimize the native build")
     p.add_argument("-v", "--verbose", action="store_true", help="print the tool invocations")
     p.add_argument("--offline", action="store_true", help="disable Blood dependency downloads")
-    p.add_argument("-i", "--interpreter", metavar="PYTHON", help="Python executable or version")
+    p.add_argument(
+        "-i",
+        "--interpreter",
+        action="append" if multiple else "store",
+        metavar="PYTHON",
+        help="Python executable or version" + (" (repeatable)" if multiple else ""),
+    )
 
 
 def parser() -> argparse.ArgumentParser:
@@ -65,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
             help="project directory or pyproject.toml",
         )
         if cmd != "sdist":
-            _common(p)
+            _common(p, multiple=cmd in ("build", "publish"))
             abi = p.add_mutually_exclusive_group()
             abi.add_argument(
                 "--abi3",
@@ -87,6 +93,13 @@ def parser() -> argparse.ArgumentParser:
                 help="choose the stable ABI minimum on standard CPython",
             )
             p.add_argument("--strip", action="store_true", help="strip local symbols")
+        if cmd in ("build", "publish"):
+            p.add_argument(
+                "--compatibility",
+                "--compat",
+                metavar="POLICY",
+                help="native, pypi, manylinux, musllinux or an explicit policy such as manylinux_2_34",
+            )
         if cmd in ("build", "publish", "sdist", "stubgen"):
             p.add_argument("-o", "--out", type=Path, help="output directory (default: dist)")
         if cmd == "build":
@@ -118,6 +131,8 @@ def parser() -> argparse.ArgumentParser:
 
 def _target(opts: argparse.Namespace) -> Target:
     interpreter = opts.interpreter
+    if isinstance(interpreter, list):
+        interpreter = interpreter[0]
     if not interpreter and os.environ.get("VIRTUAL_ENV"):
         interpreter = str(Path(os.environ["VIRTUAL_ENV"]) / "bin" / "python")
     return Target.detect(interpreter)
@@ -242,7 +257,12 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
             if cmd == "test":
                 return _test(project, target, path, opts.runner, extra)
             return _install(target, project, path, opts.no_deps)
-    artifacts = [wheel(project, target, dest, **build_opts)]
+    if opts.compatibility is not None:
+        project = replace(project, compatibility=opts.compatibility)
+    elif cmd == "publish" and project.compatibility == "native":
+        project = replace(project, compatibility="pypi")
+    targets = [target, *(Target.detect(exe) for exe in (opts.interpreter or [])[1:])]
+    artifacts = wheels(project, targets, dest, **build_opts)
     if cmd == "publish" or opts.sdist:
         artifacts.append(sdist(project, dest))
     for artifact in artifacts:

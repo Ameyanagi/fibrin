@@ -12,7 +12,9 @@ from typing import Any
 from pyproject_metadata import ConfigurationError, StandardMetadata
 
 from .errors import FibrinError
+from .portability import validate_policy
 from .signatures import identifier
+from .toolchain import Target
 
 TOOLCHAIN = "0.0.28"
 IGNORED = {
@@ -41,7 +43,10 @@ def contained(root: Path, path: Path) -> Path:
     """Reject absolute names, traversal and symlink targets outside the project."""
     if path.is_absolute() or ".." in path.parts or "\\" in str(path):
         raise FibrinError(f"expected a project-relative path, got {path}")
-    actual = (root / path).resolve()
+    try:
+        actual = (root / path).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise FibrinError(f"invalid project path {path}: {exc}") from exc
     if not actual.is_relative_to(root.resolve()):
         raise FibrinError(f"path leaves the project directory: {path}")
     return root / path
@@ -67,6 +72,22 @@ def _get(table: dict, key: str, default: Any, kind: type) -> Any:
     return value
 
 
+def _check_metadata_paths(root: Path, data: dict) -> None:
+    # pyproject-metadata reads the files while parsing. Check the path before
+    # their contents could appear in the generated Python package metadata.
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return
+    for field in ("readme", "license"):
+        entry = project.get(field)
+        if isinstance(entry, dict):
+            entry = entry.get("file")
+        elif field == "license":
+            continue  # A plain license string is a SPDX expression.
+        if isinstance(entry, str):
+            contained(root, Path(entry))
+
+
 @dataclass(frozen=True)
 class Project:
     root: Path
@@ -82,6 +103,7 @@ class Project:
     include: tuple[str, ...] = ()
     doc: str = ""
     gil_used: bool = False
+    compatibility: str = "native"
 
     @property
     def dist_name(self) -> str:
@@ -98,6 +120,14 @@ class Project:
     @property
     def leaf(self) -> str:
         return self.module.split(".")[-1]
+
+    def check_interpreter(self, target: Target) -> None:
+        constraint = self.metadata.requires_python
+        version = ".".join(map(str, target.version))
+        if constraint and not constraint.contains(version, prereleases=True):
+            raise FibrinError(
+                f"{self.metadata.name} requires Python {constraint}, selected {version}"
+            )
 
     @property
     def module_path(self) -> Path:
@@ -116,7 +146,7 @@ class Project:
 
     @property
     def python_files(self) -> list[Path]:
-        if self.python_source == self.root:
+        if self.python_source.resolve() == self.root or self.python_source.is_file():
             raise FibrinError("python-source must be a dedicated subdirectory")
         return [
             p
@@ -132,9 +162,12 @@ class Project:
         root = path.parent
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
+            _check_metadata_paths(root, data)
             metadata = StandardMetadata.from_pyproject(data, project_dir=root)
-        except (OSError, tomllib.TOMLDecodeError, ConfigurationError) as exc:
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError, ConfigurationError) as exc:
             raise FibrinError(f"{path}: {exc}") from exc
+        for license_file in metadata.license_files or []:
+            contained(root, license_file)
         if metadata.dynamic or not metadata.version:
             raise FibrinError("Fibrin requires static [project] metadata, including version")
         table = data.get("tool", {}).get("fibrin", {})
@@ -149,6 +182,7 @@ class Project:
             "toolchain",
             "abi3",
             "gil-used",
+            "compatibility",
             "manifest-path",
             "include",
             "doc",
@@ -200,6 +234,7 @@ class Project:
             tuple(include),
             _get(table, "doc", metadata.description or "", str),
             _get(table, "gil-used", False, bool),
+            validate_policy(_get(table, "compatibility", "native", str)),
         )
 
 

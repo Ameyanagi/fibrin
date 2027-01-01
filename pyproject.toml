@@ -21,7 +21,17 @@ classifiers = [
 fibrin = "fibrin.cli:main"
 
 [project.optional-dependencies]
-test = ["pytest>=8", "build>=1.2", "abi3audit>=0.0.22", "ruff>=0.13", "mypy>=1.14"]
+linux = ["auditwheel>=6.8; sys_platform == 'linux'", "patchelf>=0.17.2.1; sys_platform == 'linux'"]
+release = [
+    "auditwheel>=6.8; sys_platform == 'linux'",
+    "patchelf>=0.17.2.1; sys_platform == 'linux'",
+    "twine>=6", "abi3audit>=0.0.27",
+]
+test = [
+    "pytest>=8", "build>=1.2", "abi3audit>=0.0.27", "ruff>=0.13", "mypy>=1.14",
+    "auditwheel>=6.8; sys_platform == 'linux'",
+    "patchelf>=0.17.2.1; sys_platform == 'linux'",
+]
 
 [project.urls]
 Repository = "https://github.com/Ameyanagi/fibrin"
