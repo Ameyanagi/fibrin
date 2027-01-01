@@ -46,6 +46,19 @@ Each worker constructs graphs containing Python callbacks, native objects, store
 
 Use `--seed` and `--batch` to replay the same data. Thread scheduling still varies. A watchdog dumps tracebacks if a single batch stalls for two minutes. Do not use Python's `-O` flag, which disables assertions.
 
+## Check native allocations with Valgrind
+
+Run the unpacked probe with a GIL-enabled CPython build on Linux. The following command sends Python allocations to the system allocator and disables Blood's buffer cache. Otherwise Valgrind can report reusable blocks as lost because it cannot follow Blood's encoded cache links.
+
+```sh
+PYTHONMALLOC=malloc BLOOD_RT_NOCACHE=1 \
+  valgrind --leak-check=full --show-leak-kinds=definite \
+  --errors-for-leak-kinds=definite --error-exitcode=1 \
+  python -P -s -S tests/stress.py build/unpacked --seconds 2 --workers 2 --batch 100
+```
+
+Use a CPython debug build for reference-count checks. Leave the caches enabled for performance measurements. The [native trap limitation](classes.md#snapshots-and-failures) still applies.
+
 ## Check the C bridge with Clang sanitizers
 
 The following example uses Linux x86-64 and Clang's AddressSanitizer and UndefinedBehaviorSanitizer runtimes. It instruments the C support code and generated C adapter. The Blood archive and CPython have their own build settings.
@@ -61,4 +74,4 @@ UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
   python3.15t -X dev tests/stress.py build/instrumented
 ```
 
-This configuration disables process-wide leak detection because the host interpreter keeps global allocations. The weak-reference assertions check the object graphs directly. Use a CPython debug build to inspect reference and allocator counters separately.
+This configuration disables process-wide leak detection because the host interpreter keeps global allocations. The weak-reference assertions check the object graphs directly.
