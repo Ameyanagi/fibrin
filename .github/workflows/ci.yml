@@ -86,6 +86,19 @@ jobs:
       - name: Verify that importing the wheel preserves free threading
         if: endsWith(matrix.python, 't')
         run: python -I -Werror -c 'import hello, sys; assert not sys._is_gil_enabled()'
+      - name: Build a probe with Python 3.11 headers
+        if: matrix.python == '3.11'
+        run: |
+          fibrin build -r -o stable-probe tests/fixtures/core
+          abi3audit --strict -v stable-probe/*.whl
+          python -m zipfile -e stable-probe/*.whl stable-probe
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.python == '3.11'
+        with:
+          python-version: '3.14'
+      - name: Check the 3.11 wheel on a runtime with immortal objects
+        if: matrix.python == '3.11'
+        run: PYTHONMALLOC=debug python -I -X dev tests/stress.py stable-probe --seconds 8
       - name: Build and install a dual stable-ABI wheel
         if: matrix.python == '3.15'
         run: |

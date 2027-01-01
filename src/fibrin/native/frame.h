@@ -8,6 +8,26 @@
 #include <stdatomic.h>
 #include "fibrin_api.h"
 
+/* The 3.11 limited API inlines refcount writes even with newer headers.
+ * Use the exported functions so the running interpreter handles immortal
+ * objects and debug refcount bookkeeping. Check for NULL inline in the
+ * frequent frame cleanup path to skip calls for unused slots. */
+#if defined(Py_LIMITED_API) && Py_LIMITED_API < 0x030c0000
+#undef Py_NewRef
+#undef Py_XNewRef
+#undef Py_INCREF
+#undef Py_XINCREF
+#undef Py_DECREF
+#undef Py_XDECREF
+#define Py_INCREF(o) Py_IncRef((PyObject *)(o))
+#define Py_XINCREF(o) Py_IncRef((PyObject *)(o))
+#define Py_DECREF(o) Py_DecRef((PyObject *)(o))
+static inline void fb_xdecref(PyObject *o) {
+    if (o) Py_DecRef(o);
+}
+#define Py_XDECREF(o) fb_xdecref((PyObject *)(o))
+#endif
+
 /* Keep critical sections local to the native access. Never hold one over
  * an entire Blood function or a callback into arbitrary Python code. */
 #if defined(Py_GIL_DISABLED) || defined(Py_TARGET_ABI3T)

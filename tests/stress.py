@@ -21,6 +21,24 @@ class Owner:
     pass
 
 
+def check_immortal_references(m):
+    # A wheel built with Python 3.11 headers must use the running Python's
+    # refcount operations, including when it returns a borrowed singleton.
+    if sys.version_info < (3, 12):
+        return
+
+    def counts():
+        return tuple(sys.getrefcount(obj) for obj in (None, True, (), 42))
+
+    before = counts()
+    for _ in range(100):
+        assert m.echo(None) is None
+        assert m.Cell(True).value is True
+        assert m.call_named([42], "pop", []) == 42
+    after = counts()
+    assert before == after, (before, after)
+
+
 def exercise(m, seed, size, counter, shared):
     rng = random.Random(seed)
     owners = []
@@ -114,6 +132,7 @@ def main():
     if sysconfig.get_config_var("Py_GIL_DISABLED"):
         assert not sys._is_gil_enabled()
     faulthandler.enable()
+    check_immortal_references(m)
     start = last = time.monotonic()
     seed = args.seed
     total = committed = 0

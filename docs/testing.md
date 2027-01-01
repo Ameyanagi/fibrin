@@ -40,6 +40,8 @@ python -m zipfile -e build/probe/*.whl build/unpacked
 python -X dev tests/stress.py build/unpacked --seconds 60 --workers 4
 ```
 
+The runner first checks that calls preserve the reference counts of immortal objects on CPython 3.12 and later. To exercise the cross-version case, build the probe with `-i 3.11` and run `tests/stress.py` with Python 3.14 against the same unpacked wheel.
+
 Each worker constructs graphs containing Python callbacks, native objects, stored exceptions and enum variants. Workers also mutate a shared counter and cell. Every successful update must appear exactly once in the committed sequence. A borrow conflict is an expected outcome for overlapping updates. At the end of each batch the test releases the shared value, collects garbage and checks that every owner is gone. The runner prints the next random seed and the current Python block count each minute.
 
 Use `--seed` and `--batch` to replay the same data. Thread scheduling still varies. A watchdog dumps tracebacks if a single batch stalls for two minutes. Do not use Python's `-O` flag, which disables assertions.
