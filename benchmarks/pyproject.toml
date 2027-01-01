@@ -1,0 +1,8 @@
+[build-system]
+requires = ["fibrin"]
+build-backend = "fibrin.backend"
+
+[project]
+name = "fibrin_bench"
+version = "0.0.0"
+requires-python = ">=3.11"

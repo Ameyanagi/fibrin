@@ -1,0 +1,40 @@
+namespace fibrin_bench
+
+pub fn increment(value: i64) -> i64 { value + 1 }
+pub fn count(values: Vec<i64>) -> u64 { values.len() }
+pub fn integers(values: Vec<i64>) -> Vec<i64> { values.clone() }
+pub fn dates(values: Vec<std.time.Date>) -> Vec<std.time.Date> { values.clone() }
+pub fn objects(values: Vec<py.Object>) -> u64 { values.len() }
+pub fn pairs(values: Vec<(i64, py.Object)>) -> u64 { values.len() }
+
+pub fn invoke(callback: py.Object, x: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    callback.call([x])?
+}
+
+pub fn invoke_method(obj: py.Object, x: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    obj.method("get", [x])?
+}
+
+/// @py(frozen)
+pub struct Series { priv values: Vec<i64> }
+
+pub fn Series.new(n: u64) -> Series { Series { values: Vec.filled<i64>(n, 42) } }
+
+pub fn Series.__getitem__(s: Series, i: u64) -> i64 fails { py.Error } {
+    if i >= s.values.len() { fail py.index_error("outside series") }
+    s.values[i]
+}
+
+pub fn length(s: Series) -> u64 { s.values.len() }
+pub fn combined(a: Series, b: Series) -> u64 { a.values.len() + b.values.len() }
+pub fn Series.compare(s: Series, other: Series) -> bool { s.values.len() == other.values.len() }
+
+pub struct History { priv items: Vec<py.Object> }
+pub fn History.new(move items: Vec<py.Object>) -> History { History { items } }
+pub fn History.last(h: History) -> py.Object fails { py.Error } {
+    if h.items.is_empty() { fail py.index_error("empty history") }
+    h.items[h.items.len() - 1]
+}
+pub fn last_pair(a: History, b: History) -> (py.Object, py.Object) fails { py.Error } {
+    (a.last()?, b.last()?)
+}
