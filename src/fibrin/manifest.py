@@ -15,38 +15,113 @@ from .paths import contained, files, ignored
 if TYPE_CHECKING:
     from .project import Project
 
-# Only paths are needed here. Leave resolution, grants, feature selection
-# and the actual manifest validation to the Blood toolchain. In particular
-# never treat a .Git subdirectory as a local dependency.
+# Read only the string fields needed for staging and the final native link.
+# Blood validates the unmodified manifest and resolves the dependency graph.
 _TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|[\w.]+|[^\s,]')
+_LINK_FIELDS = ("libs", "lib_dirs", "ld_flags", "frameworks")
 
 
-def _paths(manifest: Path, *fields: str) -> dict[str, list[str]]:
-    text = manifest.read_text(encoding="utf-8")
-    tokens = [s for s in _TOKENS.findall(text) if not s.startswith("//")]
-    result: dict[str, list[str]] = {}
+@dataclass(frozen=True)
+class _Field:
+    key: str
+    values: tuple[str, ...]
+    start: int
+    end: int
+    section: str
+
+
+def _fields(path: Path, text: str, fields: tuple[str, ...]) -> Iterable[_Field]:
+    matches = [m for m in _TOKENS.finditer(text) if not m[0].startswith("//")]
+    tokens = [m[0] for m in matches]
+    depth = 0
+    section = ""
     for i, key in enumerate(tokens[:-2]):
+        if key == "{":
+            depth += 1
+            if i >= 3 and tokens[i - 1] == "Link" and tokens[i - 2] == ":":
+                section = tokens[i - 3]
+        elif key == "}":
+            depth -= 1
+            section = ""
         if key not in fields or tokens[i + 1] != ":":
             continue
-        start = i + 2
+        if key == "name" and depth != 1:
+            continue
+        start = end = i + 2
         if tokens[start] == "[":
             try:
-                names = tokens[start + 1 : tokens.index("]", start + 1)]
+                end = tokens.index("]", start + 1)
             except ValueError as exc:
-                raise FibrinError(f"{manifest}: unterminated {key} list") from exc
+                raise FibrinError(f"{path}: unterminated {key} list") from exc
+            names = tokens[start + 1 : end]
         else:
             names = [tokens[start]]
+        values = []
         for name in names:
             try:
                 value = json.loads(name)
             except ValueError as exc:
-                raise FibrinError(f"{manifest}: expected a quoted path in {key}") from exc
+                raise FibrinError(f"{path}: expected a quoted string in {key}") from exc
             if key == "src" and value == "":
                 continue  # Blood treats an empty source path as the default.
             if not isinstance(value, str) or not value:
-                raise FibrinError(f"{manifest}: expected a nonempty path in {key}")
-            result.setdefault(key, []).append(value)
+                raise FibrinError(f"{path}: expected a nonempty string in {key}")
+            values.append(value)
+        if values:
+            yield _Field(key, tuple(values), matches[start].start(), matches[end].end(), section)
+
+
+def _paths(manifest: Path, *fields: str) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for field in _fields(manifest, manifest.read_text(encoding="utf-8"), fields):
+        result.setdefault(field.key, []).extend(field.values)
     return result
+
+
+@dataclass(frozen=True)
+class NativeLink:
+    name: str
+    manifest: Path
+    original: str
+    static: str
+    args: tuple[str, ...]
+
+    @classmethod
+    def read(cls, path: Path, platform: str) -> NativeLink:
+        """Move final-link options out of a checked, staged staticlib manifest."""
+        text = path.read_text(encoding="utf-8")
+        fields = list(_fields(path, text, ("name", *_LINK_FIELDS)))
+        name = next((f.values[0] for f in fields if f.key == "name"), "")
+        if not name:
+            raise FibrinError(f"{path}: missing package name")
+        target = "macos" if platform == "darwin" else platform
+        settings = [f for f in fields if f.key in _LINK_FIELDS and f.section in ("common", target)]
+        static = text
+        for field in reversed(settings):
+            static = static[: field.start] + "[]" + static[field.end :]
+        args: list[str] = []
+        # Section order is defined by Blood, independent of declaration order.
+        for section in ("common", target):
+            for field in settings:
+                if field.section != section:
+                    continue
+                for value in field.values:
+                    if field.key == "libs":
+                        if not value.startswith("optional="):
+                            args.append("-l" + value)
+                    elif field.key == "frameworks":
+                        if platform == "darwin":
+                            args.extend(["-framework", value])
+                    elif field.key == "lib_dirs" or value.startswith("-L"):
+                        folder = Path(value.removeprefix("-L"))
+                        if not folder.is_absolute():
+                            folder = contained(path.parent, folder)
+                        args.append("-L" + str(folder))
+                    elif value == "-pthread" or value.startswith("-Wl,-rpath,"):
+                        args.append(value)
+                    else:
+                        raise FibrinError(f"{path}: unsupported native linker flag {value!r}")
+        return cls(name, path, text, static, tuple(args))
 
 
 def source_directory(manifest: Path) -> Path:
@@ -114,7 +189,9 @@ class Layout:
             sources.add(contained(root, lock.relative_to(root)))
         primary = Path("src")
         for manifest in sorted(members):
-            options = _paths(manifest, "src", "c_sources", "include_dirs")
+            options = _paths(
+                manifest, "src", "c_sources", "include_dirs", "lib_dirs", "libs", "ld_flags"
+            )
             if manifest == selected:
                 primary = Path(options.get("src", ["src"])[0])
                 contained(manifest.parent, primary)
@@ -134,6 +211,17 @@ class Layout:
                     local = contained(manifest.parent, folder)
                     for pattern in ("*.h", "*.inc"):
                         sources.update(files(root, local, pattern, source=True))
+            # Only named archives are build inputs. Never recursively package
+            # a vendor directory or import libraries from a host system path.
+            dirs = [*options.get("lib_dirs", [])]
+            dirs.extend(v[2:] for v in options.get("ld_flags", []) if v.startswith("-L"))
+            for lib_dir in dirs:
+                if Path(lib_dir).is_absolute():
+                    continue
+                for lib in options.get("libs", []):
+                    archive = contained(manifest.parent, Path(lib_dir) / f"lib{lib}.a")
+                    if archive.is_file():
+                        sources.add(archive)
         return cls(
             selected.parent.relative_to(root),
             primary,

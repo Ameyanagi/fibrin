@@ -16,7 +16,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .errors import FibrinError
-from .manifest import Layout
+from .manifest import Layout, NativeLink
 from .model import Interface, Module
 from .project import TOOLCHAIN, Project, cache_dir
 from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
@@ -93,6 +93,7 @@ class Build:
     offline: bool = False
     _generated: Module | None = field(default=None, init=False)
     _compiled: bool = field(default=False, init=False)
+    link_args: tuple[str, ...] = field(default=(), init=False)
 
     @cached_property
     def layout(self) -> Layout:
@@ -253,19 +254,69 @@ class Build:
         self._generated = spec
         return spec
 
+    def _native_links(self) -> list[NativeLink]:
+        if not self.project.manifest:
+            return []
+        package = self.package / "package.blood"
+        members = {}
+        for path in self.layout.inputs:
+            if path.name == "package.blood":
+                staged = self.work / "package" / path.relative_to(self.project.root)
+                member = NativeLink.read(staged, sys.platform)
+                members[member.name] = member
+        primary = next(m for m in members.values() if m.manifest == package)
+        if not any(m.static != m.original for m in members.values() if m is not primary):
+            return [primary] if primary.static != primary.original else []
+
+        # Let Blood identify the selected member's real dependencies. Test-only
+        # dependencies and independent members must not add linker requirements.
+        found: list[NativeLink] = []
+        seen = set()
+
+        def visit(member: NativeLink) -> None:
+            if member.name in seen:
+                return
+            seen.add(member.name)
+            info = json.loads(
+                run(
+                    [blood_executable(), "--json", "pkg", "info", member.name],
+                    cwd=self.package,
+                    env=blood_env(self.project.toolchain, self.offline),
+                )
+            )
+            for name in info["deps"]:
+                if name in members:
+                    visit(members[name])
+            if member.static != member.original:
+                found.append(member)
+
+        visit(primary)
+        return list(reversed(found))
+
     def archive(self) -> None:
-        self.blood(
-            "build",
-            "--emit",
-            "staticlib",
-            "--rt-prefix",
-            "fibrin",
-            "--emit-header",
-            str(self.work / "fibrin_api.h"),
-            "--release" if self.release else "--dev",
-            "-o",
-            str(self.work / "fibrin.a"),
-        )
+        # Static archives have no final linker. Keep the compiler-validated
+        # libraries for the extension link, restoring the staged originals for
+        # any further checks or tests. Source files are never modified.
+        links = self._native_links()
+        self.link_args = tuple(arg for member in links for arg in member.args)
+        try:
+            for member in links:
+                member.manifest.write_text(member.static, encoding="utf-8")
+            self.blood(
+                "build",
+                "--emit",
+                "staticlib",
+                "--rt-prefix",
+                "fibrin",
+                "--emit-header",
+                str(self.work / "fibrin_api.h"),
+                "--release" if self.release else "--dev",
+                "-o",
+                str(self.work / "fibrin.a"),
+            )
+        finally:
+            for member in links:
+                member.manifest.write_text(member.original, encoding="utf-8")
 
     def compile(self, target: Target) -> Artifact:
         p = self.project
@@ -278,6 +329,7 @@ class Build:
             self.archive()
             self._compiled = True
         native = self.work / (p.leaf + target.suffix(p.abi3))
+        flags.extend(self.link_args)
         link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
         return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
 

@@ -135,6 +135,7 @@ pub fn fibrin_main() -> u64 {{
     )
     flags = _flags(target)
     build.archive()
+    flags.extend(build.link_args)
     link(
         build.work,
         target,

@@ -13,7 +13,7 @@ from fibrin.distribution import sdist, wheel
 from fibrin.errors import FibrinError
 from fibrin.manifest import Layout
 from fibrin.project import Project
-from fibrin.toolchain import Target
+from fibrin.toolchain import Target, cc_command
 
 
 @pytest.fixture
@@ -179,3 +179,63 @@ def test_require_workspace_membership(workspace):
     manifest.write_text('Workspace { members: ["../other"] }')
     with pytest.raises(FibrinError, match="project-relative"):
         Layout.resolve(Project.load(workspace))
+
+
+def test_final_link_uses_only_reachable_libraries(workspace, tmp_path):
+    native = workspace / "native"
+    package = native / "package.blood"
+    package.write_text(
+        package.read_text().replace(
+            'include_dirs: ["include"]',
+            'include_dirs: ["include"], lib_dirs: ["vendor"], libs: ["fibrinmath"]',
+        )
+    )
+    (native / "plus.c").write_text(
+        "#include <stdint.h>\n"
+        "extern int adjustment(void);\n"
+        "int64_t c_plus(int64_t n) { return n + adjustment(); }\n"
+    )
+    # The local archive needs a symbol from a system library declared by
+    # the dependency. There is no header or library in the extension itself.
+    (tmp_path / "math.c").write_text(
+        "extern const char *zlibVersion(void);\n"
+        "int adjustment(void) { return zlibVersion() ? 2 : 0; }\n"
+    )
+    vendor = native / "vendor"
+    vendor.mkdir()
+    library = vendor / "libfibrinmath.a"
+    subprocess.run([*cc_command(), "-fPIC", "-c", "math.c"], cwd=tmp_path, check=True)
+    subprocess.run(["ar", "rcs", library, "math.o"], cwd=tmp_path, check=True)
+    other = vendor / "libunrelated.a"
+    other.write_bytes(b"not a build input")
+    sums = workspace / "libs/sums/package.blood"
+    sums.write_text(
+        'Package { name: "sums", version: "0.1.0", caps: [], '
+        'ffi: Ffi { common: Link { libs: ["z"] } } }\n'
+    )
+    (workspace / "libs/unused/package.blood").write_text(
+        'Package { name: "unused", caps: [], '
+        'ffi: Ffi { common: Link { libs: ["not_a_real_library"] } } }\n'
+    )
+    (workspace / "libs/unused/src/no_manifest.blood").write_text(
+        "namespace unused\npub fn other() {}\n"
+    )
+    project = Project.load(workspace)
+    with tarfile.open(sdist(project, tmp_path)) as archive:
+        names = {Path(n).name for n in archive.getnames()}
+        assert library.name in names and other.name not in names
+    with build_dir(project, offline=True, release=False) as build:
+        artifact = build.compile(Target.detect())
+        assert "-lfibrinmath" in build.link_args and "-lz" in build.link_args
+        assert "-lnot_a_real_library" not in build.link_args
+        assert (build.package / "package.blood").read_bytes() == package.read_bytes()
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); import caller; assert caller.plus(40) == 42",
+                str(artifact.extension.parent),
+            ],
+            check=True,
+        )
