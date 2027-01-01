@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import __version__
 from .compiler import Build, build_dir
-from .distribution import atomic_output, sdist, wheel, wheel_from_build, wheels
+from .distribution import atomic_output, sdist, source_files, wheel, wheel_from_build, wheels
 from .embedding import embed, script_project
 from .errors import FibrinError
 from .project import TOOLCHAIN, Project, cache_dir
@@ -133,11 +133,18 @@ def parser() -> argparse.ArgumentParser:
 
     for cmd, help_ in (
         ("embed", "build an executable that embeds Python"),
-        ("run", "run a Blood file with embedded Python"),
+        ("run", "run a Blood file or project with embedded Python"),
     ):
         p = commands.add_parser(cmd, help=help_)
         _common(p)
-        p.add_argument("script", type=Path)
+        p.add_argument(
+            "script",
+            type=Path,
+            metavar="PATH",
+            nargs="?",
+            default=Path("."),
+            help="Blood file or Fibrin project (default: current directory)",
+        )
         p.add_argument("--entry", default="run", help="Blood entry function (default: run)")
         if cmd == "embed":
             p.add_argument("-o", "--out", type=Path, help="executable path")
@@ -284,14 +291,20 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         offline=opts.offline,
     )
     if cmd in ("embed", "run"):
-        with build_dir(script_project(opts.script), **build_opts) as build:
+        standalone = not opts.script.is_dir() and opts.script.name != "pyproject.toml"
+        project = script_project(opts.script) if standalone else Project.load(opts.script)
+        with build_dir(project, **build_opts) as build:
             if cmd == "run":
                 exe = build.work / "program"
                 embed(build, target, exe, opts.entry)
                 return subprocess.call([str(exe), *extra])
-            path = opts.out or opts.script.with_suffix("")
-            if path.exists() and path.samefile(opts.script):
-                raise FibrinError("program output cannot replace the Blood source")
+            path = opts.out or (
+                opts.script.with_suffix("") if standalone else project.root / "dist" / project.leaf
+            )
+            if path.exists():
+                inputs = [project.source] if standalone else source_files(project)
+                if any(p.is_file() and path.samefile(p) for p in inputs):
+                    raise FibrinError("program output cannot replace a project input")
             with atomic_output(path) as temp:
                 embed(build, target, temp, opts.entry)
             print(path)

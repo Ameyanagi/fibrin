@@ -166,10 +166,15 @@ class Build:
                 text = f"namespace {p.namespace}\n" + text
             target.write_text(text, encoding="utf-8")
 
-    def interface(self) -> Module:
-        p = self.project
+    @property
+    def user_path(self) -> Path:
         base = self.work / "package" / self.layout.workspace
-        user = (self.source / "user").relative_to(base).as_posix()
+        return (self.source / "user").relative_to(base)
+
+    @cached_property
+    def outline(self) -> dict[str, dict]:
+        p = self.project
+        user = self.user_path.as_posix()
         # Build the typed index once. Without it each reflection query has to
         # recheck the entire staged package. Check the generated code separately.
         self.blood("check", quiet=True)
@@ -187,21 +192,28 @@ class Build:
         )
         if not isinstance(outline, list):
             raise FibrinError("the Blood compiler truncated the public interface")
-        externs = frozenset(
-            entry["name"].removeprefix(p.namespace + ".")
-            for entry in outline
-            if entry["file"].startswith(user + "/")
-            and entry["kind"] == "service"
-            and "extern service " in entry.get("sig", "")
-        )
-        entries = {
+        return {
             entry["name"]: entry
             for entry in outline
+            if entry["file"].startswith(user + "/") and entry["name"].startswith(p.namespace + ".")
+        }
+
+    @property
+    def externs(self) -> frozenset[str]:
+        return frozenset(
+            name.removeprefix(self.project.namespace + ".")
+            for name, entry in self.outline.items()
+            if entry["kind"] == "service" and "extern service " in entry.get("sig", "")
+        )
+
+    def interface(self) -> Module:
+        p = self.project
+        entries = {
+            name: entry
+            for name, entry in self.outline.items()
             if entry["kind"] in ("struct", "enum", "fn", "const")
             and (entry["sig"].startswith("pub ") or entry["kind"] in ("struct", "enum"))
-            and entry["file"].startswith(user + "/")
-            and entry["name"].startswith(p.namespace + ".")
-            and entry["name"] != p.namespace + ".main"
+            and name != p.namespace + ".main"
         }
         # A name with a second component may be a method or a declaration
         # inside a subnamespace. Only the former belongs to this module.
@@ -230,7 +242,9 @@ class Build:
             if expected:
                 raise FibrinError(f"the Blood compiler omitted {min(expected)} from the interface")
         spec = Module(p.module, p.namespace, str(p.metadata.version), p.doc)
-        return Interface(spec, p.explicit, host=p.manifest is not None, externs=externs).load(items)
+        return Interface(spec, p.explicit, host=p.manifest is not None, externs=self.externs).load(
+            items
+        )
 
     def generate(self) -> Module:
         if self._generated is not None:

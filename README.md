@@ -165,7 +165,7 @@ fibrin embed examples/embed.blood -o greet
 ./greet Ada
 ```
 
-The [program](examples/embed.blood) imports Python modules and calls functions from Blood. Use `-i /path/to/venv/bin/python` to choose the interpreter. Fibrin prefers a shared CPython library and can use a complete static `libpython` archive when available. In both cases, the selected installation supplies the standard library and extension modules at runtime. Set `PYTHONSAFEPATH=1` to omit the script directory from Python's import path.
+The [program](examples/embed.blood) imports Python modules and calls functions from Blood. Run a multi-file project with `fibrin run examples/hello -- Ada` or compile it with `fibrin embed examples/hello -r`. Use `-i /path/to/venv/bin/python` to choose the interpreter. The selected installation supplies the standard library and extension modules at runtime. See [embedding Python](docs/embedding.md) for entry functions, exit codes, import paths and static linking.
 
 ## Commands
 

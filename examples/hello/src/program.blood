@@ -1,0 +1,9 @@
+namespace hello
+
+/// Run with fibrin run examples/hello -- Ada
+/// @py(skip)
+pub fn run() needs { py.Python } fails { py.Error } {
+    let argv = py.import_module("sys")?.getattr("argv")?
+    let name = if argv.len()? > 1 { argv.at(1)?.as_str()? } else { "world" }
+    let _ = py.builtin("print")?.call([py.string(greet(name))?])?
+}

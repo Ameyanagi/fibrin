@@ -6,6 +6,7 @@ import hello
 
 class NativeTests(unittest.TestCase):
     def test_greeting(self):
+        self.assertFalse(hasattr(hello, "run"))
         self.assertEqual(hello.greet(), "Hello, world!")
         self.assertEqual(hello.greet(name="世界"), "Hello, 世界!")
         self.assertEqual(str(inspect.signature(hello.greet)), "(name='world')")

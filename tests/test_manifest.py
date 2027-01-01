@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from fibrin.cli import main
 from fibrin.compiler import build_dir
 from fibrin.distribution import sdist, wheel
 from fibrin.errors import FibrinError
@@ -239,3 +240,42 @@ def test_final_link_uses_only_reachable_libraries(workspace, tmp_path):
             ],
             check=True,
         )
+
+
+def test_embed_and_run_project(workspace, tmp_path, monkeypatch, capfd):
+    script = workspace / "native/code/program.blood"
+    script.write_text(
+        """\
+namespace caller
+
+pub fn run() -> i64 needs { py.Python, std.sys.Fs, Plus } fails { py.Error } {
+    let argv = py.import_module("sys")?.getattr("argv")?
+    let text = read(argv.at(1)?.as_str()?)?
+    let answer = increment(plus(39))
+    let _ = py.builtin("print")?.call([argv.at(0)?, text, py.int(answer)?])?
+    17
+}
+"""
+    )
+    message = tmp_path / "message"
+    message.write_text("The result is")
+    monkeypatch.chdir(workspace)
+    assert main(["run", "--offline", "--", str(message)]) == 17
+    assert f"{script} The result is 42" in capfd.readouterr().out
+    assert main(["embed", "pyproject.toml", "--offline"]) == 0
+    exe = workspace / "dist/caller"
+    run = subprocess.run([exe, message], capture_output=True, text=True, cwd=tmp_path)
+    assert run.returncode == 17, run.stderr
+    assert run.stdout == f"{script} The result is 42\n"
+    (workspace / "python").mkdir()
+    helper = workspace / "python/helper.py"
+    helper.write_text("value = 42\n")
+    for source in (script, helper, workspace / "pyproject.toml", workspace / "native/plus.c"):
+        before = source.read_bytes()
+        assert main(["embed", "-o", str(source)]) == 1
+        assert "cannot replace" in capfd.readouterr().err
+        assert source.read_bytes() == before
+    assert main(["run", "--entry", "missing"]) == 1
+    assert "caller.missing" in capfd.readouterr().err
+    assert main(["run", "--entry", "count"]) == 1
+    assert "must take no parameters" in capfd.readouterr().err

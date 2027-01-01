@@ -274,7 +274,8 @@ def wheels(
         return [dest / path.name for path in staged]
 
 
-def _sources(p: Project) -> list[Path]:
+def source_files(p: Project) -> list[Path]:
+    """All project inputs that must survive a source distribution round trip."""
     paths = {p.root / "pyproject.toml", *p.sources, *p.python_files}
     paths.update(Layout.resolve(p).inputs)
     md = p.metadata
@@ -297,7 +298,9 @@ def _sources(p: Project) -> list[Path]:
 def sdist(project: Project, dest: Path) -> Path:
     path = dest / (project.basename + ".tar.gz")
     epoch = _epoch()
-    content = {p.relative_to(project.root).as_posix(): p.read_bytes() for p in _sources(project)}
+    content = {
+        p.relative_to(project.root).as_posix(): p.read_bytes() for p in source_files(project)
+    }
     content["PKG-INFO"] = _core_metadata(project)
     with (
         atomic_output(path) as temp,

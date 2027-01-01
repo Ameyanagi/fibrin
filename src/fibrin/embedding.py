@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -13,6 +12,7 @@ from pyproject_metadata import StandardMetadata
 
 from .compiler import Build
 from .errors import FibrinError
+from .model import resolve_services
 from .project import Project
 from .signatures import parse_signature
 from .toolchain import Target, link
@@ -92,22 +92,29 @@ def _flags(target: Target) -> list[str]:
 
 
 def embed(build: Build, target: Target, output: Path, entry: str = "run") -> None:
-    build.stage()
     program = build.project
+    program.check_interpreter(target)
     if not re.fullmatch(r"[A-Za-z_]\w*", entry, re.ASCII):
         raise FibrinError("entry must be a Blood function name")
+    build.stage()
     path = f"{program.namespace}.{entry}"
-    info = json.loads(build.blood("--json", "show", "--sig", "--docs", path, quiet=True))
+    info = build.outline.get(path)
+    if not info or info["kind"] != "fn":
+        raise FibrinError(f"expected a Blood entry function named {path}")
     sig = parse_signature(info["sig"])
+    services, providers = resolve_services(
+        sig.needs, program.namespace, program.manifest is not None, build.externs
+    )
+    needs = ", ".join(["py.Python", *services])
+    provide = ", ".join(["py.Python", *providers])
     if (
         sig.params
         or sig.result not in ("()", "u8", "i32", "i64")
-        or set(sig.needs) - {"py.Python"}
         or set(sig.failures) - {"py.Error"}
     ):
         raise FibrinError(
-            "expected pub fn run() needs { py.Python } fails { py.Error } "
-            "returning (), u8, i32 or i64"
+            f"{path} must take no parameters, return (), u8, i32 or i64 "
+            "and declare at most fails { py.Error }"
         )
     call = f"r#{entry}()" + ("?" if sig.failures else "")
     result = {
@@ -116,17 +123,19 @@ def embed(build: Build, target: Target, output: Path, entry: str = "run") -> Non
     }.get(sig.result, f"py.int(({call}).to_i64())?")
     adapter = f"""namespace {program.namespace}
 
-priv fn fibrin_program_entry() -> py.Object needs {{ py.Python }} fails {{ py.Error }} {{
+priv fn fibrin_program_entry() -> py.Object needs {{ {needs} }} fails {{ py.Error }} {{
     {result}
 }}
 
 @export("fb_main")
 pub fn fibrin_main() -> u64 {{
-    provide {{ py.Python }} {{ py.finish(try fibrin_program_entry()) }}
+    provide {{ {provide} }} {{ py.finish(try fibrin_program_entry()) }}
 }}
 """
     (build.source / "fibrin_entry.blood").write_text(adapter, encoding="utf-8")
     script = program.source
+    if script.is_dir():
+        script = script / Path(info["file"]).relative_to(build.user_path)
     (build.work / "fibrin_host.h").write_text(
         f"#define FB_PYTHON {_literal(target.executable)}\n"
         f"#define FB_SCRIPT {_literal(str(script))}\n"

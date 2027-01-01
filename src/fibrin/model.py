@@ -233,6 +233,26 @@ def _payload(member: dict) -> tuple[list[str], list[str]]:
     return fields, [part.partition(":")[2].strip() for part in args]
 
 
+def resolve_services(
+    needs: list[str], namespace: str, host: bool, externs: frozenset[str]
+) -> tuple[list[str], list[str]]:
+    """Return additional requirements and providers for a checked entry point."""
+    services = [name for name in needs if name != "py.Python"]
+    local = [name for name in services if _key(name).removeprefix(namespace + ".") in externs]
+    if set(services) - HOST_SERVICES - set(local):
+        raise FibrinError(
+            f"unsupported services {services}. Use py.Python, std.sys.Host services "
+            "or a local extern service"
+        )
+    if services and not host:
+        raise FibrinError(
+            f"unsupported services {services} in a manifest-free project. "
+            "Select a package.blood with manifest-path and grant its required caps"
+        )
+    providers = (["std.sys.Host"] if set(services) & HOST_SERVICES else []) + local
+    return services, providers
+
+
 class Interface:
     def __init__(
         self,
@@ -798,17 +818,9 @@ class Interface:
         if owner >= 0 and opts.get("init"):
             raise FibrinError("@py(init) requires a module-level function")
         sig: Declaration = parse_signature(item["sig"])
-        services = [name for name in sig.needs if name != "py.Python"]
-        local = [name for name in services if self.local(name) in self.externs]
-        if set(services) - HOST_SERVICES - set(local):
-            raise FibrinError(
-                f"unsupported services {services}. Use py.Python, std.sys.Host services or a local extern service"
-            )
-        if services and not self.host:
-            raise FibrinError(
-                f"unsupported services {services} in a manifest-free project. "
-                "Select a package.blood with manifest-path and grant its required caps"
-            )
+        services, providers = resolve_services(
+            sig.needs, self.mod.namespace, self.host, self.externs
+        )
         if opts.get("nogil") and "py.Python" in sig.needs:
             raise FibrinError("a nogil function cannot require py.Python")
         receiver = ""
@@ -920,7 +932,7 @@ class Interface:
             show_error=opts.get("show_error", False),
             borrow=opts.get("borrow", False),
             services=services,
-            providers=(["std.sys.Host"] if set(services) & HOST_SERVICES else []) + local,
+            providers=providers,
         )
         if kind in ("get", "set"):
             self.add_property(fn)
