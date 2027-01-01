@@ -60,8 +60,9 @@ pub extern service Python {
     fn is_instance(o: u64, cls: u64) -> i32 = "fb_is_instance"
     fn is_callable(o: u64) -> i32 = "fb_is_callable"
     fn assign_item(o: u64, key: u64, v: u64) -> i32 = "fb_setitem"
-    fn invoke(o: u64, args: [u64], kwargs: u64) -> u64 = "fb_call"
-    fn sequence(items: [u64], tuple: bool) -> u64 = "fb_sequence"
+    fn invoke(o: u64, args: [Object], kwargs: u64) -> u64 = "fb_call"
+    fn invoke_method(o: u64, name: [u8], args: [Object], kwargs: u64) -> u64 = "fb_call_method"
+    fn sequence(items: [Object], tuple: bool) -> u64 = "fb_sequence"
     fn dictionary() -> u64 = "fb_dict"
     fn append_item(o: u64, v: u64) -> i32 = "fb_append"
     fn iterator(o: u64) -> u64 = "fb_iter"
@@ -123,6 +124,7 @@ pub extern service Python {
 /// Exported class fields keep the referenced object alive across calls.
 /// Other escaped handles are rejected on the next call.
 @derive(Copy)
+@repr(C)
 pub struct Object {
     priv id: u64
 }

@@ -55,26 +55,20 @@ pub fn Object.delete(o: Object, key: Object) needs { Python } fails { Error } {
     check(Python.assign_item(o.id, key.id, 0))?
 }
 
-priv fn ids(items: [Object]) -> Vec<u64> {
-    let out = Vec.with_capacity<u64>(items.len())
-    for item in items { out.push(item.id) }
-    out
-}
-
 pub fn Object.call(o: Object, args: [Object]) -> Object needs { Python } fails { Error } {
-    checked(Python.invoke(o.id, ids(args), 0))?
+    checked(Python.invoke(o.id, args, 0))?
 }
 
 pub fn Object.call_kw(o: Object, args: [Object], kwargs: Object) -> Object needs { Python } fails { Error } {
-    checked(Python.invoke(o.id, ids(args), kwargs.id))?
+    checked(Python.invoke(o.id, args, kwargs.id))?
 }
 
 pub fn Object.method(o: Object, name: str, args: [Object]) -> Object needs { Python } fails { Error } {
-    o.getattr(name)?.call(args)?
+    checked(Python.invoke_method(o.id, name, args, 0))?
 }
 
 pub fn Object.method_kw(o: Object, name: str, args: [Object], kwargs: Object) -> Object needs { Python } fails { Error } {
-    o.getattr(name)?.call_kw(args, kwargs)?
+    checked(Python.invoke_method(o.id, name, args, kwargs.id))?
 }
 
 pub fn Object.is_instance(o: Object, cls: Object) -> bool needs { Python } fails { Error } {
@@ -100,11 +94,11 @@ pub fn Object.equals(o: Object, other: Object) -> bool needs { Python } fails { 
 }
 
 pub fn list(items: [Object]) -> Object needs { Python } fails { Error } {
-    checked(Python.sequence(ids(items), false))?
+    checked(Python.sequence(items, false))?
 }
 
 pub fn tuple(items: [Object]) -> Object needs { Python } fails { Error } {
-    checked(Python.sequence(ids(items), true))?
+    checked(Python.sequence(items, true))?
 }
 
 pub fn dict() -> Object needs { Python } fails { Error } {

@@ -61,6 +61,17 @@ pub fn imports(x: f64) -> f64 needs { py.Python } fails { py.Error } {
     py.import_module("math")?.method("sqrt", [py.float(x)?])?.as_f64()?
 }
 
+pub fn call_named(obj: py.Object, name: str, args: Vec<py.Object>, kwargs: Option<py.Object> = .None) -> py.Object needs { py.Python } fails { py.Error } {
+    match kwargs {
+        .None => obj.method(name, args)?,
+        .Some(kw) => obj.method_kw(name, args, kw)?,
+    }
+}
+
+pub fn sequences(args: Vec<py.Object>) -> (py.Object, py.Object) needs { py.Python } fails { py.Error } {
+    (py.list(args)?, py.tuple(args)?)
+}
+
 pub fn positive(x: i64) -> i64 fails { py.Error } {
     if x < 1 { fail py.value_error("expected positive") }
     x

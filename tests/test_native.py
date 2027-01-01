@@ -25,6 +25,40 @@ def test_names_and_docs(core):
     assert core.Counter.__module__ == core.__name__
 
 
+@pytest.mark.parametrize("n", [0, 1, 8, 9, 1000])
+def test_object_slices(core, n):
+    class Target:
+        def receive(self, *args, **kwargs):
+            return self, args, kwargs
+
+    target = Target()
+    args = [object() for _ in range(n)]
+    assert core.sequences(args) == (args, tuple(args))
+    assert core.call_named(target, "receive", args) == (target, tuple(args), {})
+    kw = {"x": object()}
+    assert core.call_named(target, "receive", args, kw) == (target, tuple(args), kw)
+    with pytest.raises(AttributeError):
+        core.call_named(target, "missing", args)
+    with pytest.raises(TypeError, match="dict"):
+        core.call_named(target, "receive", args, 12)
+
+
+def test_method_descriptors(core):
+    class Target:
+        @property
+        def fn(self):
+            return lambda x: x + 1
+
+        @property
+        def fails(self):
+            raise ValueError("descriptor")
+
+    assert core.call_named(Target(), "fn", [41]) == 42
+    assert core.call_named("ab", "upper", []) == "AB"
+    with pytest.raises(ValueError, match="descriptor"):
+        core.call_named(Target(), "fails", [])
+
+
 def test_binding(core):
     assert core.add(4) == 5
     assert core.add(3, right=6) == 9

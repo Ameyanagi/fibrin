@@ -106,11 +106,16 @@ int32_t fb_setitem(FbRef ref, FbRef key, FbRef val) {
     if (!o || !k || (val && !v)) return -1;
     return val ? PyObject_SetItem(o, k, v) : PyObject_DelItem(o, k);
 }
-static PyObject *sequence(const FbRef *items, size_t n, bool tuple) {
+/* Mirrors @repr(C) py.Object. Borrow the Blood slice for this call only. */
+typedef struct {
+    FbRef id;
+} FbObject;
+
+static PyObject *sequence(const FbObject *items, size_t n, bool tuple) {
     PyObject *seq = tuple ? PyTuple_New((Py_ssize_t)n) : PyList_New((Py_ssize_t)n);
     if (!seq) return NULL;
     for (size_t i = 0; i < n; i++) {
-        PyObject *item = fb_lookup(items[i]);
+        PyObject *item = fb_lookup(items[i].id);
         if (!item || (tuple ? PyTuple_SetItem(seq, i, Py_NewRef(item))
                             : PyList_SetItem(seq, i, Py_NewRef(item))) < 0) {
             Py_DECREF(seq);
@@ -119,7 +124,7 @@ static PyObject *sequence(const FbRef *items, size_t n, bool tuple) {
     }
     return seq;
 }
-FbRef fb_sequence(const FbRef *items, size_t n, bool tuple) {
+FbRef fb_sequence(const FbObject *items, size_t n, bool tuple) {
     return fb_keep(sequence(items, n, tuple));
 }
 FbRef fb_dict(void) {
@@ -134,30 +139,54 @@ int32_t fb_append(FbRef ref, FbRef val) {
     }
     return PyList_Append(o, v);
 }
-FbRef fb_call(FbRef ref, const FbRef *items, size_t n, FbRef kwargs) {
-    PyObject *o = fb_lookup(ref), *kw = kwargs ? fb_lookup(kwargs) : NULL;
-    if (!o || (kwargs && !kw)) return 0;
+static PyObject *invoke_object(PyObject *o, PyObject *name, const FbObject *items, size_t n,
+                               FbRef kwargs) {
+    PyObject *kw = kwargs ? fb_lookup(kwargs) : NULL;
+    if (kwargs && !kw) return NULL;
     if (kw && !PyDict_Check(kw)) {
         PyErr_SetString(PyExc_TypeError, "keyword arguments must be a dict");
-        return 0;
+        return NULL;
     }
-    if (!kw && !n) return fb_keep(PyObject_CallNoArgs(o));
+    if (!name && !kw && !n) return PyObject_CallNoArgs(o);
 #if !defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030c0000
     if (!kw && n <= 8) {
-        PyObject *stack[8];
+        PyObject *stack[9];
+        stack[0] = o;
         for (size_t i = 0; i < n; i++) {
-            stack[i] = fb_lookup(items[i]);
-            if (!stack[i]) return 0;
+            stack[i + 1] = fb_lookup(items[i].id);
+            if (!stack[i + 1]) return NULL;
         }
-        return fb_keep(PyObject_Vectorcall(o, stack, n, NULL));
+        if (name) return PyObject_VectorcallMethod(name, stack, n + 1, NULL);
+        return PyObject_Vectorcall(o, stack + 1, n | PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
     }
 #endif
     PyObject *args = sequence(items, n, true);
-    if (!args) return 0;
+    if (!args) return NULL;
+    PyObject *method = name ? PyObject_GetAttr(o, name) : NULL;
+    if (name && !method) {
+        Py_DECREF(args);
+        return NULL;
+    }
     PyObject *keywords = kw ? PyDict_Copy(kw) : NULL;
-    PyObject *result = (!kw || keywords) ? PyObject_Call(o, args, keywords) : NULL;
+    PyObject *result = NULL;
+    if (!kw || keywords) result = PyObject_Call(name ? method : o, args, keywords);
+    Py_XDECREF(method);
     Py_XDECREF(keywords);
     Py_DECREF(args);
+    return result;
+}
+FbRef fb_call(FbRef ref, const FbObject *items, size_t n, FbRef kwargs) {
+    PyObject *o = fb_lookup(ref);
+    return o ? fb_keep(invoke_object(o, NULL, items, n, kwargs)) : 0;
+}
+FbRef fb_call_method(FbRef ref, const uint8_t *s, size_t len, const FbObject *items, size_t n,
+                     FbRef kwargs) {
+    PyObject *o = fb_lookup(ref);
+    if (!o) return 0;
+    PyObject *name = PyUnicode_FromStringAndSize((const char *)s, (Py_ssize_t)len);
+    if (!name) return 0;
+    PyObject *result = invoke_object(o, name, items, n, kwargs);
+    Py_DECREF(name);
     return fb_keep(result);
 }
 FbRef fb_iter(FbRef ref) {
