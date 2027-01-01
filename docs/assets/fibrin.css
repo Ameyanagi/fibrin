@@ -1,0 +1,42 @@
+:root {
+  --md-text-font: system-ui, -apple-system, sans-serif;
+  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #891333;
+  --md-accent-fg-color: #ba2339;
+  --md-typeset-a-color: #a5163a;
+  --md-code-bg-color: #f7f5f4;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #64112a;
+  --md-accent-fg-color: #ffb69a;
+  --md-typeset-a-color: #ff9caa;
+}
+
+.md-typeset h1,
+.md-typeset h2 {
+  color: var(--md-default-fg-color);
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+.md-typeset p,
+.md-typeset li {
+  line-height: 1.7;
+}
+
+.md-typeset pre > code,
+.md-typeset .highlight {
+  border-radius: 0.35rem;
+}
+
+.md-typeset table:not([class]) {
+  font-size: 0.74rem;
+}
+
+.md-typeset table:not([class]) th {
+  background-color: var(--md-code-bg-color);
+}

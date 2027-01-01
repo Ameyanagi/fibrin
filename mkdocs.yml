@@ -1,0 +1,63 @@
+site_name: Fibrin
+site_description: Native Python extensions and embedded Python in Blood
+site_dir: build/docs
+use_directory_urls: false
+theme:
+  name: material
+  logo: assets/fibrin.svg
+  favicon: assets/fibrin.svg
+  font: false
+  features:
+    - navigation.expand
+    - navigation.footer
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Use dark colors
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Use light colors
+plugins:
+  - search
+hooks:
+  - tools/docs.py
+extra_css:
+  - assets/fibrin.css
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+nav:
+  - Getting started: index.md
+  - Write bindings:
+      - Public API and directives: bindings.md
+      - Type conversions: types.md
+      - Classes and enums: classes.md
+      - Exceptions: errors.md
+      - Calling Python: objects.md
+      - Arrays and scientific Python: arrays.md
+  - Build and run:
+      - Packaging: packaging.md
+      - Embedding Python: embedding.md
+      - Testing: testing.md
+      - Performance: performance.md
+  - GitHub: https://github.com/Ameyanagi/fibrin
+validation:
+  links:
+    anchors: warn
+    unrecognized_links: warn

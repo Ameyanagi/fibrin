@@ -21,7 +21,7 @@ New projects include a seeded Blood test. For shrinking and generated data, add 
 
 ## Test Fibrin itself
 
-The integration suite builds a real extension from [the core fixture](../tests/fixtures/core/src), installs its wheel into a temporary directory, and imports it with the active interpreter. Run the suite in a virtual environment with Blood, Clang and CPython development headers available.
+The integration suite builds a real extension from [the core fixture](../tests/fixtures/core/src/core.blood), installs its wheel into a temporary directory, and imports it with the active interpreter. Run the suite in a virtual environment with Blood, Clang and CPython development headers available.
 
 ```sh
 python -m pip install -e '.[test,numpy]'

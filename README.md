@@ -1,4 +1,4 @@
-# Fibrin
+# <img src="docs/assets/fibrin.svg" width="36" alt=""> Fibrin
 
 Write a Python extension in [Blood](https://github.com/anomalyco/blood). Fibrin reads the compiler's public interface, generates bindings and type hints, and builds a native wheel. It can also embed Python in a standalone Blood program.
 
@@ -24,6 +24,8 @@ assert Counter(40).increment(by=2) == 42
 
 **Alpha.** Fibrin targets Blood 0.0.28 and CPython 3.11+. Blood is pre-alpha and its compiler interface can change. Fibrin implements a growing set of [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) workflows. See [current coverage](#current-coverage) before adopting it.
 
+[Getting started](docs/index.md) · [Bindings](docs/bindings.md) · [Arrays](docs/arrays.md) · [Packaging](docs/packaging.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md)
+
 ## Try it
 
 Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer, Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
@@ -36,7 +38,7 @@ python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
 fibrin doctor
 fibrin new demo
 cd demo
-fibrin test
+fibrin verify
 fibrin develop
 python -c 'import demo; print(demo.add(19, 23))'
 fibrin build --release --sdist
@@ -204,11 +206,13 @@ The [testing guide](docs/testing.md) covers `fibrin verify`, deterministic prope
 ```sh
 python -m pip install -e '.[test]'
 python -m pytest
-ruff check src tests
+ruff check src tests benchmarks tools
 mypy src/fibrin
 (cd src/fibrin/runtime && blood check && blood lint && blood test --engine native)
 (cd src/fibrin/generator && blood check && blood lint)
 ```
+
+Build the searchable documentation with `python -m pip install -e '.[docs]'` and `mkdocs build --strict`. The site is written to `build/docs/`. For live search and automatic rebuilds during editing, run `mkdocs serve`.
 
 The [Blood runtime](src/fibrin/runtime/src) provides the object API. The [Blood generator](src/fibrin/generator/src) emits the typed adapters, CPython registration tables and stubs. The [C support code](src/fibrin/native) owns CPython references and call frames. The Python frontend reads Blood's compiler metadata and implements Python packaging.
 

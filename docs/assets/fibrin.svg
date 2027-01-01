@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Fibrin">
+  <rect width="64" height="64" rx="16" fill="#fff1e9"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="6">
+    <path d="M17 49V27c0-7 5-12 12-12h19M17 40c0-7 5-12 12-12h10" stroke="#a5163a"/>
+    <path d="M28 49V39c0-7 5-11 12-11h8" stroke="#ee694b"/>
+  </g>
+  <circle cx="48" cy="15" r="4.5" fill="#a5163a"/>
+  <circle cx="48" cy="28" r="4.5" fill="#ee694b"/>
+</svg>
