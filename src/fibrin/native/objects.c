@@ -83,9 +83,15 @@ int64_t fb_data(FbRef ref, bool binary, uint8_t *out, size_t capacity) {
     if (PyObject_GetBuffer(o, &view, PyBUF_FULL_RO) < 0) return -1;
     Py_ssize_t n = view.len;
     if (capacity && capacity == (size_t)n) {
-        FB_BEGIN_ACCESS(fb_buffer_owner(view.obj));
+        PyObject *owner = fb_buffer_owner(view.obj);
+        if (!owner) {
+            PyBuffer_Release(&view);
+            return -1;
+        }
+        FB_BEGIN_ACCESS(owner);
         if (PyBuffer_ToContiguous(out, &view, n, 'C') < 0) n = -1;
         FB_END_ACCESS();
+        Py_DECREF(owner);
     }
     PyBuffer_Release(&view);
     return n;

@@ -120,13 +120,22 @@ done:
     return result;
 }
 
-PyObject *fb_method(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *args,
-                    PyObject *kwargs) {
-    PyObject *module = fb_owner(Py_TYPE(self), def);
-    return fb_invoke(call, module, self, NULL, args, kwargs);
+PyObject *fb_class_invoke(const FbCall *call, FbDefinition *def, PyTypeObject *cls,
+                          PyObject *receiver, PyObject *requested, PyObject *args,
+                          PyObject *kwargs) {
+    PyObject *module = fb_owner(cls, def);
+    if (!module) return NULL;
+    PyObject *result = fb_invoke(call, module, receiver, requested, args, kwargs);
+    Py_DECREF(module);
+    return result;
 }
 
-PyObject *fb_method_one(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *arg) {
+PyObject *fb_method(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *args,
+                    PyObject *kwargs) {
+    return fb_class_invoke(call, def, Py_TYPE(self), self, NULL, args, kwargs);
+}
+
+PyObject *fb_method_one(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *arg) {
     PyObject *args = PyTuple_Pack(1, arg);
     if (!args) return NULL;
     PyObject *res = fb_method(call, def, self, args, NULL);
@@ -134,7 +143,7 @@ PyObject *fb_method_one(const FbCall *call, PyModuleDef *def, PyObject *self, Py
     return res;
 }
 
-int fb_method_set(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *key,
+int fb_method_set(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *key,
                   PyObject *value) {
     if (!value && !key) {
         PyErr_SetString(PyExc_AttributeError, "cannot delete this attribute");
@@ -152,7 +161,7 @@ int fb_method_set(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject
 
 /* Both operands arrive in their original order, even when CPython calls
  * the right operand's slot. Verify the concrete receiver before dispatch. */
-static int is_receiver(PyObject *o, PyModuleDef *def, size_t tag) {
+static int is_receiver(PyObject *o, FbDefinition *def, size_t tag) {
     PyObject *m = fb_owner(Py_TYPE(o), def);
     if (!m) {
         if (!PyErr_ExceptionMatches(PyExc_TypeError)) return -1;
@@ -160,11 +169,13 @@ static int is_receiver(PyObject *o, PyModuleDef *def, size_t tag) {
         return 0;
     }
     FbState *state = PyModule_GetState(m);
-    if (!state || tag >= state->count || !state->types[tag].type) return 0;
-    return PyObject_TypeCheck(o, (PyTypeObject *)state->types[tag].type);
+    int matches = state && tag < state->count && state->types[tag].type &&
+                  PyObject_TypeCheck(o, (PyTypeObject *)state->types[tag].type);
+    Py_DECREF(m);
+    return matches;
 }
 
-PyObject *fb_binary(PyModuleDef *def, size_t tag, const FbCall *left, const FbCall *right,
+PyObject *fb_binary(FbDefinition *def, size_t tag, const FbCall *left, const FbCall *right,
                     PyObject *a, PyObject *b, PyObject *modulus) {
     int matches = is_receiver(a, def, tag);
     if (matches < 0) return NULL;
@@ -186,7 +197,7 @@ PyObject *fb_binary(PyModuleDef *def, size_t tag, const FbCall *left, const FbCa
     return out;
 }
 
-PyObject *fb_comparison(PyModuleDef *def, const FbCall *const *calls, PyObject *a, PyObject *b,
+PyObject *fb_comparison(FbDefinition *def, const FbCall *const *calls, PyObject *a, PyObject *b,
                         int op) {
     if (op < Py_LT || op > Py_GE) Py_RETURN_NOTIMPLEMENTED;
     if (calls[op]) return fb_method_one(calls[op], def, a, b);

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import sys
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,13 @@ from fibrin.toolchain import Target
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture(scope="session")
-def core_wheel(tmp_path_factory):
+_ABIS = [None, "3.15t"] if sys.version_info >= (3, 15) else [None]
+
+
+@pytest.fixture(scope="session", params=_ABIS)
+def core_wheel(tmp_path_factory, request):
     project = Project.load(ROOT / "tests/fixtures/core")
+    project = replace(project, abi3=request.param)
     return wheel(project, Target.detect(), tmp_path_factory.mktemp("core"), release=False)
 
 
@@ -27,7 +32,9 @@ def core(core_wheel):
         archive.extractall(tree)
     sys.path.insert(0, str(tree))
     try:
-        yield importlib.import_module("fibrin_probe")
+        module = importlib.import_module("fibrin_probe")
+        assert Path(module.__file__).parent == tree
+        yield module
     finally:
         sys.path.remove(str(tree))
         sys.modules.pop("fibrin_probe", None)

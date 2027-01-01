@@ -1,5 +1,32 @@
 #include "frame.h"
 
+#ifdef Py_TARGET_ABI3T
+/* abi3t makes PyObject opaque. The type owns a block of relative data
+ * after its base. A Python subclass may append more of its own storage. */
+char fb_instance_token;
+
+static FbInstance *payload(PyObject *o, PyTypeObject *cls) {
+    return PyObject_GetTypeData(o, cls);
+}
+
+static FbInstance *instance_data(PyObject *o) {
+    PyTypeObject *cls = NULL;
+    if (PyType_GetBaseByToken(Py_TYPE(o), &fb_instance_token, &cls) != 1) return NULL;
+    FbInstance *data = payload(o, cls);
+    Py_DECREF(cls);
+    return data;
+}
+#else
+static FbInstance *payload(PyObject *o, PyTypeObject *cls) {
+    (void)cls;
+    return (FbInstance *)o;
+}
+
+static FbInstance *instance_data(PyObject *o) {
+    return (FbInstance *)o;
+}
+#endif
+
 static FbType *type_at(uint64_t tag) {
     FbState *state = fb_frame->state;
     if (!state || tag >= state->count || !state->types[tag].type) {
@@ -66,7 +93,8 @@ uint64_t fb_native(FbRef ref, uint64_t tag, bool guard) {
         PyErr_Format(PyExc_TypeError, "expected an instance of %R", cls->type);
         return 0;
     }
-    FbInstance *instance = (FbInstance *)o;
+    FbInstance *instance = payload(o, (PyTypeObject *)cls->type);
+    if (!instance) return 0;
     if (!instance->handle || instance->drop != cls->drop || instance->pool != cls->pool) {
         PyErr_SetString(PyExc_RuntimeError, "uninitialized native instance");
         return 0;
@@ -78,6 +106,7 @@ uint64_t fb_native(FbRef ref, uint64_t tag, bool guard) {
         return 0;
     }
     *owner = instance;
+    if (guard) fb_frame->guard_object = o;
     if (borrow_links(instance->links) < 0) return 0;
     return instance->handle;
 }
@@ -108,7 +137,7 @@ void fb_commit_links(void) {
     FbFrame *f = fb_frame;
     if (!f->guard) return;
     PyObject *old;
-    FB_BEGIN_ACCESS((PyObject *)f->guard);
+    FB_BEGIN_ACCESS(f->guard_object);
     old = f->guard->links;
     f->guard->links = f->pending_links;
     f->pending_links = NULL;
@@ -126,18 +155,23 @@ FbRef fb_instance(uint64_t tag, uint64_t handle, const uint64_t *refs, size_t co
     PyTypeObject *type = (PyTypeObject *)cls->type;
     PyTypeObject *requested = (PyTypeObject *)fb_frame->requested_type;
     if (requested && PyType_IsSubtype(requested, type)) type = requested;
-    FbInstance *obj = (FbInstance *)PyType_GenericAlloc(type, 0);
-    if (!obj) return 0;
+    PyObject *self = PyType_GenericAlloc(type, 0);
+    if (!self) return 0;
+    FbInstance *obj = payload(self, (PyTypeObject *)cls->type);
+    if (!obj) {
+        Py_DECREF(self);
+        return 0;
+    }
     if (count) {
         obj->links = capture_links(refs, count);
         if (!obj->links) {
-            Py_DECREF(obj);
+            Py_DECREF(self);
             return 0;
         }
     }
     /* Publish the payload only once the frame owns the object. If allocation
      * fails Blood retains responsibility for dropping the box. */
-    FbRef token = fb_keep((PyObject *)obj);
+    FbRef token = fb_keep(self);
     if (token) {
         atomic_init(&obj->busy, false);
         obj->pool = cls->pool;
@@ -147,34 +181,41 @@ FbRef fb_instance(uint64_t tag, uint64_t handle, const uint64_t *refs, size_t co
     return token;
 }
 
-static int visit_fields(PyObject *self, visitproc visit, void *arg) {
+int fb_instance_traverse(PyObject *self, visitproc visit, void *arg) {
     Py_VISIT(Py_TYPE(self));
-    Py_VISIT(((FbInstance *)self)->links);
-    Py_VISIT(((FbInstance *)self)->dict);
+#ifdef Py_TARGET_ABI3T
+    PyTypeObject *cls = NULL;
+    if (PyType_GetBaseByToken_DuringGC(Py_TYPE(self), &fb_instance_token, &cls) != 1) return 0;
+    FbInstance *obj = PyObject_GetTypeData_DuringGC(self, cls);
+#else
+    FbInstance *obj = (FbInstance *)self;
+#endif
+    Py_VISIT(obj->links);
+    Py_VISIT(obj->dict);
     return 0;
 }
 
-int fb_instance_traverse(PyObject *self, visitproc visit, void *arg) {
-    int rc;
-    FB_BEGIN_ACCESS(self);
-    rc = visit_fields(self, visit, arg);
-    FB_END_ACCESS();
-    return rc;
+static void clear_fields(FbInstance *obj) {
+    Py_CLEAR(obj->links);
+    Py_CLEAR(obj->dict);
 }
 
 int fb_instance_clear(PyObject *self) {
-    Py_CLEAR(((FbInstance *)self)->links);
-    Py_CLEAR(((FbInstance *)self)->dict);
+    FbInstance *obj = instance_data(self);
+    if (!obj) return -1;
+    clear_fields(obj);
     return 0;
 }
 
 void fb_instance_dealloc(PyObject *self) {
-    FbInstance *obj = (FbInstance *)self;
     PyTypeObject *type = Py_TYPE(self);
     PyObject_GC_UnTrack(self);
-    if (obj->weakrefs) PyObject_ClearWeakRefs(self);
-    fb_instance_clear(self);
-    if (obj->drop && obj->handle) obj->drop(obj->pool, obj->handle);
+    FbInstance *obj = instance_data(self);
+    if (obj) {
+        if (obj->weakrefs) PyObject_ClearWeakRefs(self);
+        clear_fields(obj);
+        if (obj->drop && obj->handle) obj->drop(obj->pool, obj->handle);
+    }
     freefunc release = (freefunc)PyType_GetSlot(type, Py_tp_free);
     release(self);
     Py_DECREF(type);

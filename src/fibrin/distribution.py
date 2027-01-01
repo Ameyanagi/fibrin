@@ -17,6 +17,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from packaging.tags import parse_tag
+
 from . import __version__
 from .compiler import Artifact, build_dir
 from .errors import FibrinError
@@ -54,11 +56,11 @@ def metadata_files(project: Project, tag: str) -> dict[str, bytes]:
         entries["console_scripts"] = md.scripts
     if md.gui_scripts:
         entries["gui_scripts"] = md.gui_scripts
+    tags = "".join(f"Tag: {value}\n" for value in sorted(parse_tag(tag), key=str))
     values = {
         "METADATA": _core_metadata(project),
         "WHEEL": (
-            f"Wheel-Version: 1.0\nGenerator: fibrin {__version__}\n"
-            f"Root-Is-Purelib: false\nTag: {tag}\n"
+            f"Wheel-Version: 1.0\nGenerator: fibrin {__version__}\nRoot-Is-Purelib: false\n{tags}"
         ).encode(),
     }
     if entries:

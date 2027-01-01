@@ -66,11 +66,25 @@ def parser() -> argparse.ArgumentParser:
         )
         if cmd != "sdist":
             _common(p)
-            p.add_argument(
+            abi = p.add_mutually_exclusive_group()
+            abi.add_argument(
                 "--abi3",
                 action=argparse.BooleanOptionalAction,
                 default=None,
                 help="override stable-ABI selection",
+            )
+            abi.add_argument(
+                "--abi3t",
+                action="store_const",
+                dest="abi3",
+                const="3.15t",
+                help="build one stable wheel for standard and free-threaded CPython 3.15+",
+            )
+            abi.add_argument(
+                "--abi3-min",
+                choices=("3.11", "3.12", "3.13", "3.14", "3.15"),
+                dest="abi3",
+                help="choose the stable ABI minimum on standard CPython",
             )
             p.add_argument("--strip", action="store_true", help="strip local symbols")
         if cmd in ("build", "publish", "sdist", "stubgen"):

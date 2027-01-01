@@ -163,6 +163,8 @@ def test_buffer(core):
     raw = bytearray(b"hello")
     core.patch(raw, 1, ord("a"))
     assert raw == b"hallo"
+    core.patch(memoryview(raw)[1:], 0, ord("a"))
+    assert core.binary(memoryview(raw)[::-1]) == b"ollah"
     with pytest.raises(IndexError):
         core.patch(raw, 5, 0)
     raw.extend(b"!")

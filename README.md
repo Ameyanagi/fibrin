@@ -109,6 +109,8 @@ Use `/// @py(nogil)` on a computation that needs no Python service. Fibrin conve
 
 On free-threaded CPython 3.13+, the default wheel targets the selected interpreter and imports with the GIL disabled. For example, run `fibrin build --release -i 3.14t` with `python3.14t` on `PATH`. Set `gil-used = true` under `[tool.fibrin]` if your native dependencies require the GIL.
 
+To ship one wheel for both standard and free-threaded CPython 3.15+, run `fibrin build --release -i 3.15 --abi3t`. This targets both [stable ABIs](https://docs.python.org/3/c-api/stable.html) with a single `.abi3t.so` extension. Use `abi3 = "3.15t"` in `[tool.fibrin]` for the same result with pip or another build frontend.
+
 Threads can share instances. Overlapping method calls on a borrowed receiver raise `RuntimeError`. Use a Python lock around updates that must wait for one another. Access to shared mutable buffers also needs synchronization with other writers, especially native libraries.
 
 Standard CPython builds target the 3.11 stable ABI by default. Set `abi3 = "3.12"` or a higher minimum under `[tool.fibrin]` to enable the per-interpreter GIL slot. Use `--no-abi3` to compile against the exact interpreter instead. Classes, exceptions and retained objects are local to a module instance. The test suite checks isolated interpreters using Python 3.14's public API. On CPython 3.12.16 we observed crashes during simultaneous creation and destruction of interpreters, including a control that imported only `math`. Create and close interpreters sequentially on that version.

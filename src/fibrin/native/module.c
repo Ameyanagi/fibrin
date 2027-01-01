@@ -1,13 +1,15 @@
 #include "module.h"
 
 /* Resolve ownership through the defining module, even if a subclass lives
- * in a different Python package. No global PyObject* crosses interpreters. */
-PyObject *fb_owner(PyTypeObject *type, PyModuleDef *def) {
-#if !defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030d0000
-    return PyType_GetModuleByDef(type, def);
+ * in a different Python package. The caller owns the returned reference. */
+PyObject *fb_owner(PyTypeObject *type, FbDefinition *def) {
+#if defined(Py_TARGET_ABI3T)
+    return PyType_GetModuleByToken(type, def);
+#elif !defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030d0000
+    return Py_XNewRef(PyType_GetModuleByDef(type, def));
 #else
     PyObject *module = PyType_GetModule(type);
-    if (module && PyModule_GetDef(module) == def) return module;
+    if (module && PyModule_GetDef(module) == def) return Py_NewRef(module);
     if (PyErr_Occurred() && !PyErr_ExceptionMatches(PyExc_TypeError)) return NULL;
     PyErr_Clear();
     PyObject *mro = PyObject_GetAttrString((PyObject *)type, "__mro__");
@@ -20,7 +22,7 @@ PyObject *fb_owner(PyTypeObject *type, PyModuleDef *def) {
             if (!PyType_Check(base) || !PyType_IsSubtype(type, (PyTypeObject *)base)) continue;
             PyObject *owner = PyType_GetModule((PyTypeObject *)base);
             if (owner && PyModule_GetDef(owner) == def) {
-                module = owner;
+                module = Py_NewRef(owner);
                 break;
             }
             if (PyErr_Occurred() && !PyErr_ExceptionMatches(PyExc_TypeError)) break;
@@ -152,7 +154,11 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
 }
 
 int fb_module_traverse(PyObject *module, visitproc visit, void *arg) {
+#if PY_VERSION_HEX >= 0x030f0000 && (!defined(Py_LIMITED_API) || Py_LIMITED_API + 0 >= 0x030f0000)
+    FbState *state = PyModule_GetState_DuringGC(module);
+#else
     FbState *state = PyModule_GetState(module);
+#endif
     if (state)
         for (size_t i = 0; i < state->count; i++)
             Py_VISIT(state->types[i].type);

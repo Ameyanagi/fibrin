@@ -183,9 +183,9 @@ class Project:
         if (
             abi3 is not None
             and type(abi3) is not bool
-            and (not isinstance(abi3, str) or not re.fullmatch(r"3\.1[1-5]", abi3))
+            and (not isinstance(abi3, str) or not re.fullmatch(r"3\.1(?:[1-5]|5t)", abi3))
         ):
-            raise FibrinError("abi3 must be true, false or a CPython version from 3.11 to 3.15")
+            raise FibrinError("abi3 must be true, false, a version from 3.11 to 3.15, or '3.15t'")
         return cls(
             root,
             metadata,

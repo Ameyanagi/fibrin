@@ -149,6 +149,10 @@ class Target:
         return bool(self.config.get("Py_GIL_DISABLED"))
 
     def abi3_minor(self, setting: bool | str | None) -> int | None:
+        if setting == "3.15t":
+            if self.version[:2] < [3, 15]:
+                raise FibrinError("abi3t requires CPython 3.15 or newer headers")
+            return 15
         if setting and self.free_threaded:
             raise FibrinError(
                 "abi3 targets GIL CPython. Omit abi3 for a native free-threaded wheel"
@@ -163,16 +167,17 @@ class Target:
         return minimum
 
     def suffix(self, abi3: bool | str | None) -> str:
-        return ".abi3.so" if self.abi3_minor(abi3) else self.config["EXT_SUFFIX"]
+        if not self.abi3_minor(abi3):
+            return self.config["EXT_SUFFIX"]
+        return ".abi3t.so" if abi3 == "3.15t" else ".abi3.so"
 
     def tag(self, abi3: bool | str | None) -> str:
         version = f"cp{self.version[0]}{self.version[1]}"
         minor = self.abi3_minor(abi3)
-        tag = (
-            f"cp3{minor}-abi3"
-            if minor
-            else f"{version}-{version}{'t' if self.free_threaded else ''}"
-        )
+        if minor:
+            tag = f"cp3{minor}-abi3" + (".abi3t" if abi3 == "3.15t" else "")
+        else:
+            tag = f"{version}-{version}{'t' if self.free_threaded else ''}"
         plat = self.wheel_platform.replace("-", "_").replace(".", "_")
         if self.platform == "darwin":
             # Blood's runtime targets modern macOS. Never advertise an older
@@ -196,18 +201,21 @@ class Target:
         flags = self.headers()
         if minor := self.abi3_minor(abi3):
             flags.append(f"-DPy_LIMITED_API=0x03{minor:02x}0000")
+        if abi3 == "3.15t":
+            flags.append("-DPy_TARGET_ABI3T=0x030f0000")
+        symbol = f"PyModExport_{leaf}" if abi3 == "3.15t" else f"PyInit_{leaf}"
         if self.platform == "darwin":
             flags += [
                 "-bundle",
                 "-undefined",
                 "dynamic_lookup",
-                f"-Wl,-exported_symbol,_PyInit_{leaf}",
+                f"-Wl,-exported_symbol,_{symbol}",
             ]
             if strip:
                 flags.append("-Wl,-x")
         else:
             (work / "exports.map").write_text(
-                f"{{global: PyInit_{leaf}; local: *;}};\n", encoding="utf-8"
+                f"{{global: {symbol}; local: *;}};\n", encoding="utf-8"
             )
             flags += ["-shared", "-Wl,--version-script=exports.map", "-Wl,-z,noexecstack"]
             if strip:

@@ -8,12 +8,22 @@
 #define Py_READONLY READONLY
 #endif
 
+#ifdef Py_TARGET_ABI3T
+typedef char FbDefinition;
+#define FB_INSTANCE_SIZE (-(int)sizeof(FbInstance))
+#define FB_MEMBER_FLAGS (Py_READONLY | Py_RELATIVE_OFFSET)
+#else
+typedef PyModuleDef FbDefinition;
+#define FB_INSTANCE_SIZE ((int)sizeof(FbInstance))
+#define FB_MEMBER_FLAGS Py_READONLY
+#endif
+
 /* The 3.11 stable ABI predates managed weak references. These special
  * members tell the type constructor where the two optional pointers live. */
 #define FB_WEAKREF_MEMBER                                                                          \
-    {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(FbInstance, weakrefs), Py_READONLY, NULL}
+    {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(FbInstance, weakrefs), FB_MEMBER_FLAGS, NULL}
 #define FB_DICT_MEMBER                                                                             \
-    {"__dictoffset__", Py_T_PYSSIZET, offsetof(FbInstance, dict), Py_READONLY, NULL}
+    {"__dictoffset__", Py_T_PYSSIZET, offsetof(FbInstance, dict), FB_MEMBER_FLAGS, NULL}
 
 typedef enum { FB_POS_ONLY, FB_NORMAL, FB_KW_ONLY, FB_VARARGS, FB_VARKW } FbKind;
 
@@ -72,16 +82,19 @@ int fb_module_clear(PyObject *module);
 void fb_module_free(void *module);
 PyObject *fb_invoke(const FbCall *call, PyObject *module, PyObject *self, PyObject *requested_type,
                     PyObject *args, PyObject *kwargs);
-PyObject *fb_owner(PyTypeObject *type, PyModuleDef *def);
+PyObject *fb_owner(PyTypeObject *type, FbDefinition *def);
+PyObject *fb_class_invoke(const FbCall *call, FbDefinition *def, PyTypeObject *cls,
+                          PyObject *receiver, PyObject *requested, PyObject *args,
+                          PyObject *kwargs);
 PyObject *fb_async(PyMethodDef *sync, PyObject *self, PyObject *args, PyObject *kwargs);
-PyObject *fb_method(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *args,
+PyObject *fb_method(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *args,
                     PyObject *kwargs);
-PyObject *fb_method_one(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *arg);
-int fb_method_set(const FbCall *call, PyModuleDef *def, PyObject *self, PyObject *key,
+PyObject *fb_method_one(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *arg);
+int fb_method_set(const FbCall *call, FbDefinition *def, PyObject *self, PyObject *key,
                   PyObject *value);
-PyObject *fb_binary(PyModuleDef *def, size_t tag, const FbCall *left, const FbCall *right,
+PyObject *fb_binary(FbDefinition *def, size_t tag, const FbCall *left, const FbCall *right,
                     PyObject *a, PyObject *b, PyObject *modulus);
-PyObject *fb_comparison(PyModuleDef *def, const FbCall *const *calls, PyObject *a, PyObject *b,
+PyObject *fb_comparison(FbDefinition *def, const FbCall *const *calls, PyObject *a, PyObject *b,
                         int op);
 Py_ssize_t fb_length(PyObject *value);
 int fb_boolean(PyObject *value);

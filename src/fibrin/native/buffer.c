@@ -83,9 +83,12 @@ int32_t fb_buffer_read(FbRef ref, uint64_t off, uint8_t *out, size_t n) {
     Py_buffer *v = span(ref, off, n);
     if (!v) return -1;
     if (n) {
-        FB_BEGIN_ACCESS(fb_buffer_owner(v->obj));
+        PyObject *owner = fb_buffer_owner(v->obj);
+        if (!owner) return -1;
+        FB_BEGIN_ACCESS(owner);
         memcpy(out, (const uint8_t *)v->buf + off, n);
         FB_END_ACCESS();
+        Py_DECREF(owner);
     }
     return 0;
 }
@@ -98,9 +101,12 @@ int32_t fb_buffer_write(FbRef ref, uint64_t off, const uint8_t *data, size_t n) 
         return -1;
     }
     if (n) {
-        FB_BEGIN_ACCESS(fb_buffer_owner(v->obj));
+        PyObject *owner = fb_buffer_owner(v->obj);
+        if (!owner) return -1;
+        FB_BEGIN_ACCESS(owner);
         memcpy((uint8_t *)v->buf + off, data, n);
         FB_END_ACCESS();
+        Py_DECREF(owner);
     }
     return 0;
 }

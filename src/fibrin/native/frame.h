@@ -18,16 +18,22 @@
 #define FB_END_ACCESS() }
 #endif
 
-/* A memoryview may share storage with other views of the same exporter. */
-#ifdef Py_GIL_DISABLED
+/* Pin the exporter over the whole critical section. Two memoryviews can
+ * share storage, so the lock belongs to their common owner. */
 static inline PyObject *fb_buffer_owner(PyObject *o) {
+    if (!o) return Py_NewRef(Py_None);
+#ifdef Py_GIL_DISABLED
     if (PyMemoryView_Check(o)) {
+#ifndef Py_LIMITED_API
         PyObject *base = PyMemoryView_GET_BASE(o);
-        if (base) return base;
-    }
-    return o;
-}
+        if (base) return Py_NewRef(base);
+#else
+        return PyObject_GetAttrString(o, "obj");
 #endif
+    }
+#endif
+    return Py_NewRef(o);
+}
 
 typedef uint64_t FbRef;
 typedef FbRef (*FbEntry)(void);
@@ -35,7 +41,10 @@ typedef uint64_t (*FbCreate)(void);
 typedef void (*FbDrop)(uint64_t, uint64_t);
 
 typedef struct {
-    PyObject_HEAD uint64_t handle;
+#ifndef Py_TARGET_ABI3T
+    PyObject_HEAD
+#endif
+        uint64_t handle;
     uint64_t pool;
     atomic_bool busy;
     FbDrop drop;
@@ -44,6 +53,10 @@ typedef struct {
     PyObject *weakrefs;
     PyObject *dict;
 } FbInstance;
+
+#ifdef Py_TARGET_ABI3T
+extern char fb_instance_token;
+#endif
 
 typedef struct {
     PyObject *type;
@@ -74,6 +87,7 @@ typedef struct FbFrame {
     PyThreadState *detached;
     bool converting_operand;
     FbInstance *guard;
+    PyObject *guard_object;
     FbInstance *snapshot;
     PyObject *borrowed_links;
     PyObject *pending_links;
