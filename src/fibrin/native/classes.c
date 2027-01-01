@@ -48,6 +48,22 @@ FbRef fb_type(uint64_t tag) {
     return cls ? fb_keep(Py_NewRef(cls->type)) : 0;
 }
 
+/* Every variant is final. Check the concrete class against this module's
+ * table, without consulting Python's overridable __class__ attribute. */
+int64_t fb_variant_tag(FbRef ref, uint64_t parent) {
+    FbType *base = type_at(parent);
+    if (!base) return -1;
+    PyObject *o = fb_lookup(ref);
+    if (!o) return -1;
+    FbState *state = fb_frame->state;
+    for (size_t i = parent + 1; i < state->count; i++) {
+        FbType *cls = &state->types[i];
+        if (cls->parent == (int)parent && cls->type == (PyObject *)Py_TYPE(o)) return (int64_t)i;
+    }
+    PyErr_Format(PyExc_TypeError, "expected a variant of %R", base->type);
+    return -1;
+}
+
 /* Only the handles actually stored in a Blood value survive the call.
  * Immutable tuples keep these roots visible to CPython's cycle collector
  * without exposing a mutable handle table through gc.get_referents(). */

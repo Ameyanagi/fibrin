@@ -15,11 +15,13 @@ fn read_type(m: Module, t: Type) -> str {
     if t.kind == "class" {
         return "py.native_value<$ty>(o, $tag, false)?"
     }
+    if t.kind == "union" { return "py.variant_value<$ty>(o, $tag)?" }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "if !o.is_instance(py.class_type($tag)?)? { fail py.type_error(\"expected $ty\") }\n"
         body.push("    let name = o.getattr(\"name\")?.as_str()?\n")
-        for member in m.classes[tag.to_u64()].members {
-            body.push("    if name == \"$member\" { return .r#$member }\n")
+        let cls = m.classes[tag.to_u64()]
+        for i in 0..cls.members.len() {
+            body.push("    if name == \"${cls.aliases[i]}\" { return .r#${cls.members[i]} }\n")
         }
         body.push("    fail py.value_error(\"unknown $ty member\")")
         return body
@@ -78,10 +80,12 @@ fn write_type(m: Module, t: Type) -> str {
         if t.traced { return "py.instance($tag, v.clone(), fibrin_links_$tag(v))?" }
         return "py.instance($tag, v.clone())?"
     }
+    if t.kind == "union" { return write_union(m, t) }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "let name = match v {\n"
-        for member in m.classes[tag.to_u64()].members {
-            body.push("        .r#$member => \"$member\",\n")
+        let cls = m.classes[tag.to_u64()]
+        for i in 0..cls.members.len() {
+            body.push("        .r#${cls.members[i]} => \"${cls.aliases[i]}\",\n")
         }
         body.push("    }\n    py.class_type($tag)?.getattr(name)?")
         return body

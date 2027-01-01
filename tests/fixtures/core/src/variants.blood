@@ -1,0 +1,81 @@
+namespace fibrin_probe
+
+/// A request or event.
+pub enum Message {
+    /// Check the connection.
+    Ping
+    /// A text message.
+    Text(str)
+    /// A location in the plane.
+    Move { x: i64, y: i64 }
+    Pair(str, i32)
+    /// @py(name="Payload")
+    Blob(Vec<u8>)
+    Tag(py.Object)
+    Failure { error: py.Error }
+    Many(Vec<py.Object>, Option<py.Object>)
+    Marker { name: str, color: Color }
+}
+
+pub fn message_roundtrip(value: Message) -> Message { value.clone() }
+pub fn message_batch(values: Vec<Option<Message>>) -> Vec<Option<Message>> { values.clone() }
+pub fn make_ping() -> Message { .Ping }
+pub fn make_move(x: i64, y: i64) -> Message { .Move { x, y } }
+
+pub fn Message.new(text: str) -> Message { .Text(text.clone()) }
+
+/// @py(getter)
+pub fn Message.get_is_ping(message: Message) -> bool { message is .Ping }
+
+pub fn Message.shifted(message: Message, offset: i64 = 1) -> Message {
+    match message {
+        .Move { x, y } => .Move { x: x + offset, y: y + offset },
+        _ => message.clone(),
+    }
+}
+
+/// @py(classmethod)
+pub fn Message.owner(cls: py.Object) -> py.Object { cls }
+
+/// @py(frozen)
+pub struct Envelope {
+    message: Message
+    history: Vec<Message>
+}
+
+pub enum Primitive {
+    Yes
+    No
+    Count(u64)
+}
+
+pub fn triple(value: Primitive) -> Primitive {
+    match value {
+        .Yes => .Yes,
+        .No => .No,
+        .Count(n) => .Count(n * 3),
+    }
+}
+
+/// @py(record, order, frozen, kw_only)
+pub struct Ticket {
+    /// @py(name="serial")
+    number: u64
+    zone: str
+    memo: Option<str>
+}
+
+/// @py(record, dict)
+pub struct Product {
+    name: str
+    price: f64
+}
+
+pub enum Category {
+    /// @py(name="Fresh")
+    New
+    /// @py(name="Archived")
+    Old
+}
+
+pub fn category_again(c: Category) -> Category { c }

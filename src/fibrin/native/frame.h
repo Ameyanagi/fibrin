@@ -62,6 +62,7 @@ typedef struct {
     PyObject *type;
     FbDrop drop;
     uint64_t pool;
+    int parent;
 } FbType;
 
 typedef struct {

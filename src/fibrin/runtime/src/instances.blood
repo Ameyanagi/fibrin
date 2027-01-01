@@ -107,6 +107,12 @@ pub fn native_value<T: std.Storable + std.Clone>(o: Object, tag: u64, guard: boo
     saved
 }
 
+pub fn variant_value<T: std.Storable + std.Clone>(o: Object, parent: u64) -> T needs { Python } fails { Error } {
+    let tag = Python.variant_tag(o.id, parent)
+    if tag < 0 { fail capture() }
+    native_value<T>(o, tag.to_u64(), false)?
+}
+
 pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T, refs: References = References {}) needs { Python } fails { Error } {
     let id = pool_id(tag)?
     let slot = Python.native(o.id, tag, true)

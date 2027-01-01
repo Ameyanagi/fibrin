@@ -1,0 +1,50 @@
+namespace fibrin_gen
+
+// Use one snapshot per operand so readers see a consistent set of fields.
+// Variants and plain records share the same Python protocols.
+fn emit_record(m: Module, tag: u64, mut out: str) {
+    let cls = m.classes[tag]
+    let .Some(index) = m.find(tag, "__init__") else { return }
+    let ctor = m.functions[index]
+    let names = ""
+    let values = ""
+    let bindings: Vec<str> = []
+    for i in 0..ctor.args.len() {
+        let p = ctor.args[i]
+        append_arg(mut names, "\"${p.name}\"")
+        bindings.push("field$i")
+        let field = if cls.parent >= 0 { "field$i" } else { "v.r#${cls.members[i]}" }
+        append_arg(mut values, "fibrin_write_${p.ty}($field)?")
+    }
+    let services = "needs { py.Python } fails { py.Error }"
+    out.push("\npriv fn fibrin_fields_$tag(o: py.Object) -> Vec<py.Object> $services {\n")
+    out.push("    let v = py.native_value<${cls.symbol}>(o, $tag, false)?\n")
+    if cls.parent >= 0 {
+        let pat = variant_pattern(cls, bindings)
+        out.push("    let $pat = v else { fail py.runtime_error(\"unexpected enum variant\") }\n")
+    }
+    out.push("    [$values]\n}\n")
+    out.push("\npriv fn fibrin_names_$tag() -> Vec<str> { [$names] }\n")
+    out.push("\npriv fn fibrin_compare_$tag(a: py.Object, b: py.Object, op: py.Compare) -> py.Object $services {\n")
+    out.push("    if !a.type_object()?.is_same(b.type_object()?)? { return py.builtin(\"NotImplemented\")? }\n")
+    out.push("    let left = py.tuple(fibrin_fields_$tag(a)?)?\n")
+    out.push("    let right = py.tuple(fibrin_fields_$tag(b)?)?\n")
+    out.push("    py.boolean(left.compare(right, op)?)?\n}\n")
+}
+
+fn record_expression(f: Function) -> str {
+    let tag = f.owner
+    let fields = "fibrin_names_$tag(), fibrin_fields_$tag(py.receiver()?)?"
+    if f.name == "__repr__" { return "py.record_repr(py.receiver()?, $fields)?" }
+    if f.name == "__hash__" { return "py.tuple(fibrin_fields_$tag(py.receiver()?)?)?.hash()?" }
+    if f.name == "__getnewargs_ex__" {
+        return "py.tuple([py.tuple([])?, py.record_kwargs($fields)?])?"
+    }
+    if f.name == "__replace__" {
+        return "py.record_replace(py.receiver()?, py.record_kwargs($fields)?, a0)?"
+    }
+    let op = match f.name {
+        "__lt__" => "Lt", "__le__" => "Le", "__gt__" => "Gt", "__ge__" => "Ge", _ => "Eq",
+    }
+    "fibrin_compare_$tag(py.receiver()?, a0, .$op)?"
+}

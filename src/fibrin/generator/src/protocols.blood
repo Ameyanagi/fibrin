@@ -93,7 +93,12 @@ priv fn unary_slots(m: Module, tag: u64, mut slots: str, mut out: str) {
     for entry in unary_methods() {
         let .Some(i) = method(m, tag, "__${entry.method}__") else { continue }
         out.push("static PyObject *unary_$i(PyObject *self) {\n")
-        out.push("    return wrap_$i(self, NULL, NULL);\n")
+        if entry.method == "repr" {
+            out.push("    int nested = Py_ReprEnter(self);\n")
+            out.push("    if (nested < 0) return NULL;\n    if (nested) return PyUnicode_FromString(\"...\");\n")
+            out.push("    PyObject *result = wrap_$i(self, NULL, NULL);\n")
+            out.push("    Py_ReprLeave(self);\n    return result;\n")
+        } else { out.push("    return wrap_$i(self, NULL, NULL);\n") }
         out.push("}\n")
         add_slot(mut slots, entry.slot, "unary_$i")
     }

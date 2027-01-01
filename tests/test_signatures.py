@@ -182,6 +182,40 @@ def test_explicit_mode_and_frozen_types():
         interface(record("@py(frozen)"), function("Sample.m", "(mut s: Sample)"))
 
 
+def test_record_diagnostics():
+    with pytest.raises(FibrinError, match="automatic public-field constructor"):
+        interface(record("@py(record)"), function("Sample.new", "(n: i64) -> Sample"))
+    with pytest.raises(FibrinError, match="order requires"):
+        interface(record("@py(order)"))
+    with pytest.raises(FibrinError, match="record comparisons"):
+        interface(
+            record("@py(record)"), function("Sample.__eq__", "(a: Sample, b: Sample) -> bool")
+        )
+
+
+def test_variant_diagnostics():
+    item = {
+        "kind": "enum",
+        "name": "lab.Event",
+        "member_docs": [{"name": "Ping"}, {"name": "Data", "ty": "(str)"}],
+    }
+    with pytest.raises(FibrinError, match="int_enum"):
+        interface({**item, "doc": "@py(int_enum)"})
+    with pytest.raises(FibrinError, match="frozen"):
+        interface(item, function("Event.m", "(mut e: Event)"))
+    with pytest.raises(FibrinError, match="variants"):
+        interface(item, function("Event.make", "() -> Event", "@py(constructor)"))
+    item["member_docs"][1]["doc"] = '@py(name="Ping")'
+    with pytest.raises(FibrinError, match="duplicate variant"):
+        interface(item)
+    item["member_docs"][1]["doc"] = "@py(skip)"
+    with pytest.raises(FibrinError, match="visible"):
+        interface(item)
+    item["member_docs"][1] = {"name": "Data", "ty": "(py.Buffer)"}
+    with pytest.raises(FibrinError, match="only lives for one call"):
+        interface(item)
+
+
 @pytest.mark.parametrize(
     ("method", "error"),
     [

@@ -65,9 +65,11 @@ fn methods(m: Module, owner: i64, name: str, statics: bool, mut out: str) {
 }
 
 fn properties(m: Module, tag: u64, mut out: str) {
-    out.push("static PyMemberDef members_$tag[] = {\n    FB_WEAKREF_MEMBER,\n")
-    if m.classes[tag].dynamic { out.push("    FB_DICT_MEMBER,\n") }
-    out.push("    {0}\n};\n")
+    if m.classes[tag].kind == "class" {
+        out.push("static PyMemberDef members_$tag[] = {\n    FB_WEAKREF_MEMBER,\n")
+        if m.classes[tag].dynamic { out.push("    FB_DICT_MEMBER,\n") }
+        out.push("    {0}\n};\n")
+    }
     out.push("static PyGetSetDef properties_$tag[] = {\n")
     if m.classes[tag].dynamic {
         out.push("    {\"__dict__\", PyObject_GenericGetDict, PyObject_GenericSetDict, NULL, NULL},\n")
@@ -90,11 +92,19 @@ fn properties(m: Module, tag: u64, mut out: str) {
 
 fn emit_class(m: Module, tag: u64, mut out: str) {
     let cls = m.classes[tag]
-    if cls.kind != "class" { return }
+    if cls.kind != "class" && cls.kind != "union" { return }
     methods(m, tag.to_i64(), "methods_$tag", false, mut out)
     methods(m, tag.to_i64(), "statics_$tag", true, mut out)
     properties(m, tag, mut out)
     let slots = ""
+    if cls.kind == "union" {
+        protocols(m, tag, mut slots, mut out)
+        out.push("static PyType_Slot slots_$tag[] = {\n$slots    {Py_tp_doc, ${c_string(cls.doc)}},\n")
+        out.push("    {Py_tp_methods, methods_$tag},\n    {Py_tp_getset, properties_$tag},\n    {0, NULL}\n};\n")
+        out.push("static PyType_Spec type_$tag = {\n    \"${m.name}.${cls.name}\", 0, 0,\n")
+        out.push("    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION, slots_$tag\n};\n")
+        return
+    }
     let flags = "Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC"
     let doc = c_string(cls.doc)
     if cls.subclass { flags.push(" | Py_TPFLAGS_BASETYPE") }
@@ -129,11 +139,13 @@ fn module_tables(m: Module, mut out: str) {
         let cls = m.classes[i]
         let name = c_string(cls.name)
         if cls.kind == "class" {
-            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i, fb_create_$i, ${match_args(m, i)}},\n")
+            out.push("    {$name, &type_$i, fb_drop_$i, NULL, NULL, false, statics_$i, fb_create_$i, ${match_args(m, i)}, ${cls.parent}},\n")
+        } else if cls.kind == "union" {
+            out.push("    {$name, &type_$i, NULL, NULL, NULL, false, statics_$i, NULL, NULL, -1},\n")
         } else {
-            let members = c_string(std.text.join(cls.members, " "))
+            let members = c_string(std.text.join(cls.aliases, " "))
             let as_int = cls.kind == "int_enum"
-            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL, NULL, NULL},\n")
+            out.push("    {$name, NULL, NULL, $members, ${c_string(cls.doc)}, $as_int, NULL, NULL, NULL, -1},\n")
         }
     }
     out.push("    {0}\n};\nstatic const FbException exceptions[] = {\n")

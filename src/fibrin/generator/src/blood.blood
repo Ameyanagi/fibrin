@@ -8,8 +8,13 @@ fn append_arg(mut args: str, value: str) {
 // Assemble calls using qualified symbols from Blood's own interface. Each
 // argument is converted before borrowing a native receiver, so x + x works.
 fn call_expression(m: Module, f: Function) -> str {
+    if f.receiver == "record" { return record_expression(f) }
     if f.kind == "const" { return f.symbol.clone() }
-    if f.kind == "read_field" { return "instance.${f.symbol}" }
+    if f.kind == "read_field" {
+        let cls = m.classes[f.owner.to_u64()]
+        if cls.parent >= 0 { return variant_field(cls, f.symbol) }
+        return "instance.${f.symbol}"
+    }
     if f.kind == "write_field" { return "instance.${f.symbol} = a0.clone()" }
     let args = ""
     if f.receiver == "read" { args.push("instance") }
@@ -18,15 +23,20 @@ fn call_expression(m: Module, f: Function) -> str {
     for i in 0..f.args.len() {
         let p = f.args[i]
         if f.kind == "record" {
-            let field = m.classes[f.owner.to_u64()].members[i]
-            append_arg(mut args, "r#$field: a$i")
+            let cls = m.classes[f.owner.to_u64()]
+            if cls.parent >= 0 && !cls.named { append_arg(mut args, "a$i") }
+            else { append_arg(mut args, "r#${cls.members[i]}: a$i") }
         } else if p.mode == "move" && f.borrowed() {
             append_arg(mut args, "a$i.clone()")
         } else if p.mode == "move" {
             append_arg(mut args, "move a$i")
         } else { append_arg(mut args, "a$i") }
     }
-    if f.kind == "record" { return "${f.symbol} { $args }" }
+    if f.kind == "record" {
+        let cls = m.classes[f.owner.to_u64()]
+        if cls.parent < 0 || cls.named { return "${f.symbol} { $args }" }
+        if args.is_empty() { return f.symbol.clone() }
+    }
     "${f.symbol}($args)"
 }
 
@@ -92,7 +102,9 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
         let args = "${mut_arg}instance"
         for i in 0..f.args.len() { args.push(", a$i") }
         out.push("    let obj = py.receiver()?\n")
-        out.push("    let instance = py.native_value<$owner>(obj, ${f.owner}, true)?\n")
+        if m.classes[f.owner.to_u64()].kind == "union" {
+            out.push("    let instance = py.variant_value<$owner>(obj, ${f.owner})?\n")
+        } else { out.push("    let instance = py.native_value<$owner>(obj, ${f.owner}, true)?\n") }
         if f.receiver == "mut" {
             out.push("    let result = try fibrin_method_$index($args)\n")
             if m.classes[f.owner.to_u64()].references.is_empty() {
@@ -126,6 +138,7 @@ fn blood_adapter(m: Module) -> str {
     for i in 0..m.classes.len() {
         let cls = m.classes[i]
         if cls.kind == "class" {
+            if cls.record { emit_record(m, i, mut out) }
             out.push("\n@export(\"fb_create_$i\")\npub fn fibrin_create_$i() -> u64 {\n")
             out.push("    py.create_pool<${cls.symbol}>()\n}\n")
             out.push("\n@export(\"fb_drop_$i\")\npub fn fibrin_drop_$i(pool: u64, slot: u64) {\n")

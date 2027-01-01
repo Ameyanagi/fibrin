@@ -83,6 +83,13 @@ class Class:
     frozen: bool = False
     dynamic: bool = False
     references: list[TracedField] = field(default_factory=list)
+    parent: int = -1
+    variant: str = ""
+    named: bool = False
+    aliases: list[str] = field(default_factory=list)
+    record: bool = False
+    order: bool = False
+    kw_only: bool = False
 
 
 @dataclass
@@ -152,6 +159,16 @@ def _symbol(name: str) -> str:
 def _is_builtin_error(name: str) -> bool:
     cls = getattr(builtins, name, None)
     return isinstance(cls, type) and issubclass(cls, BaseException)
+
+
+def _payload(member: dict) -> tuple[list[str], list[str]]:
+    """Recover named or positional payloads from the compiler's enum interface."""
+    payload = member.get("ty", "")
+    args = split_top(payload[1:-1]) if payload else []
+    if not payload.startswith("{"):
+        return [], args
+    fields = [part.partition(":")[0].strip() for part in args]
+    return fields, [part.partition(":")[2].strip() for part in args]
 
 
 class Interface:
@@ -260,7 +277,9 @@ class Interface:
         elif item["kind"] == "enum":
             validate_options(opts, "int_enum")
         else:
-            validate_options(opts, "frozen subclass dict")
+            validate_options(opts, "frozen subclass dict record order kw_only")
+            if opts.get("order") and not opts.get("record"):
+                raise FibrinError("order requires @py(record)")
         symbol = item["name"].split(".")[-1]
         name = identifier(opts.get("name", python_name(symbol)))
         members = item.get("member_docs", [])
@@ -269,25 +288,32 @@ class Interface:
             exc.symbol = symbol
             if item["kind"] == "enum":
                 for member in members:
-                    payload = member.get("ty", "")
-                    fields = []
-                    args = split_top(payload[1:-1]) if payload else []
-                    if payload.startswith("{"):
-                        fields = [part.partition(":")[0].strip() for part in args]
-                        args = [part.partition(":")[2].strip() for part in args]
+                    fields, args = _payload(member)
                     exc.variants.append(ErrorVariant(member["name"], args, fields))
             else:
                 exc.message = any(p["name"] == "message" and p["ty"] == "str" for p in members)
             return
         kind = "class"
         variants = []
+        aliases = []
         if item["kind"] == "enum":
-            if any("ty" in part for part in members):
-                raise FibrinError(
-                    'data-carrying enums need @py(exception="Exception") or @py(skip)'
-                )
             kind = "int_enum" if opts.get("int_enum") else "enum"
-            variants = [identifier(p["name"]) for p in members]
+            if any("ty" in part for part in members):
+                if opts.get("int_enum"):
+                    raise FibrinError("int_enum requires an enum without payloads")
+                kind = "union"
+            for part in members:
+                _, config = directives(part.get("doc", ""))
+                validate_options(config)
+                if config.get("skip"):
+                    raise FibrinError("all variants of an exported enum must be visible")
+                alias = identifier(config.get("name", python_name(part["name"])))
+                if alias in aliases:
+                    raise FibrinError(f"duplicate variant name {alias!r}")
+                if alias.startswith("__") and alias.endswith("__"):
+                    raise FibrinError(f"reserved variant name {alias!r}")
+                variants.append(part["name"])
+                aliases.append(alias)
             if not variants:
                 raise FibrinError("an exported enum must have members")
         self.reserve(name)
@@ -300,10 +326,74 @@ class Interface:
                 doc,
                 variants,
                 opts.get("subclass", False),
-                opts.get("frozen", False),
+                kind == "union" or opts.get("frozen", False),
                 opts.get("dict", False),
+                aliases=aliases,
+                record=opts.get("record", False),
+                order=opts.get("order", False),
+                kw_only=opts.get("kw_only", False),
             )
         )
+
+    def variants(self, item: dict) -> None:
+        """Make each payload variant a frozen native class nested in its enum."""
+        symbol = item["name"].split(".")[-1]
+        if symbol not in self.class_ids:
+            return
+        parent = self.class_ids[symbol]
+        base = self.mod.classes[parent]
+        if base.kind != "union":
+            return
+        for member, name in zip(item["member_docs"], base.aliases, strict=True):
+            doc, _ = directives(member.get("doc", ""))
+            raw = member["name"]
+            fields, args = _payload(member)
+            owner = len(self.mod.classes)
+            cls = Class(
+                symbol,
+                name,
+                "class",
+                doc,
+                frozen=True,
+                parent=parent,
+                variant=raw,
+                named=bool(fields),
+                record=True,
+            )
+            self.mod.classes.append(cls)
+            self.reserve(name, parent)
+            params = []
+            for index, ty in enumerate(args):
+                if re.search(r"\bpy\.Buffer\b", ty):
+                    raise FibrinError(f"{raw}: py.Buffer only lives for one call")
+                field_name = (
+                    fields[index] if fields else "value" if len(args) == 1 else f"item{index}"
+                )
+                attr = python_name(field_name)
+                cls.members.append(field_name)
+                params.append(RawParam(attr, ty))
+                self.add_property(
+                    Function(
+                        field_name,
+                        attr,
+                        "read_field",
+                        [],
+                        self.resolve(ty, write=True),
+                        owner,
+                        "read",
+                    )
+                )
+            self.reserve("__init__", owner)
+            self.mod.functions.append(
+                Function(
+                    _symbol(f"{symbol}.{raw}"),
+                    "__init__",
+                    "record",
+                    self.parameters(params, {}),
+                    self.resolve(symbol, write=True),
+                    owner,
+                )
+            )
 
     def parameters(self, raw: list[RawParam], opts: dict) -> list[Param]:
         custom = "signature" in opts
@@ -429,11 +519,50 @@ class Interface:
                     symbol,
                     "__init__",
                     "record",
-                    self.parameters(constructor, {}),
+                    self.parameters(constructor, {"kw_only": cls.kw_only}),
                     self.resolve(symbol, write=True),
                     owner,
                 )
             )
+
+        elif cls.record or cls.kw_only:
+            raise FibrinError("record and kw_only require an automatic public-field constructor")
+
+    def record_methods(self, owner: int, cls: Class) -> None:
+        """Use ordinary native dispatch and stubs for synthesized record methods."""
+        obj = self.resolve("py.Object", read=True, write=True)
+        other = Param("other", obj, "pos", "", "", "")
+        changes = Param("changes", obj, "kwargs", "", "", "")
+
+        def add(name: str, result: str, *args: Param) -> None:
+            self.reserve(name, owner)
+            self.mod.functions.append(
+                Function(
+                    "",
+                    name,
+                    "method",
+                    list(args),
+                    self.resolve(result, write=True),
+                    owner,
+                    receiver="record",
+                )
+            )
+
+        for name in ("__eq__", "__ne__", "__hash__", "__lt__", "__le__", "__gt__", "__ge__"):
+            if (owner, name) in self.names or (
+                cls.parent >= 0 and (cls.parent, name) in self.names
+            ):
+                raise FibrinError(f"{cls.name}: {name} conflicts with record comparisons")
+        if (owner, "__repr__") not in self.names and (cls.parent, "__repr__") not in self.names:
+            add("__repr__", "str")
+        add("__eq__", "py.Object", other)
+        if cls.order:
+            for name in ("__lt__", "__le__", "__gt__", "__ge__"):
+                add(name, "py.Object", other)
+        if cls.frozen:
+            add("__hash__", "i64")
+        add("__getnewargs_ex__", "py.Object")
+        add("__replace__", "py.Object", changes)
 
     def trace_fields(self, structs: dict[str, list[dict]]) -> None:
         """Follow stored handles through aggregates, including private fields.
@@ -443,6 +572,16 @@ class Interface:
         """
         roots = {"py.Object", "py.Error"}
         fields: dict[str, dict[str, str]] = {}
+        for fn in self.mod.functions:
+            if fn.kind != "record":
+                continue
+            cls = self.mod.classes[fn.owner]
+            if cls.parent < 0:
+                continue
+            structs.setdefault(cls.symbol, []).extend(
+                {"name": f"{cls.variant}.{name}", "ty": self.mod.types[p.ty].blood}
+                for name, p in zip(cls.members, fn.args, strict=True)
+            )
         while True:
             before = len(roots)
             for symbol, members in structs.items():
@@ -481,7 +620,9 @@ class Interface:
         )
         path = item["name"].removeprefix(self.mod.namespace + ".").split(".")
         owner = self.class_ids.get(path[0], -1) if len(path) == 2 else -1
-        if len(path) > 1 and (owner == -1 or self.mod.classes[owner].kind != "class"):
+        if len(path) > 1 and (
+            owner == -1 or self.mod.classes[owner].kind not in ("class", "union")
+        ):
             if opts.get("marked"):
                 raise FibrinError("the method's struct must also be exported")
             return
@@ -523,9 +664,11 @@ class Interface:
         if owner != -1:
             cls = self.mod.classes[owner]
             constructor = opts.get("constructor") or (
-                path[-1] in ("new", "__new__") and not selected
+                cls.kind == "class" and path[-1] in ("new", "__new__") and not selected
             )
             if constructor:
+                if cls.kind == "union":
+                    raise FibrinError("construct an enum through one of its variants")
                 if "name" in opts:
                     raise FibrinError("rename the class to change the constructor name")
                 if self.local(sig.result) != cls.symbol and not self.local(sig.result).startswith(
@@ -633,6 +776,12 @@ class Interface:
                 pending.append((item, doc, opts))
             except FibrinError as e:
                 raise FibrinError(f"{item['name']}: {e}") from e
+        for item, _, _ in pending:
+            if item["kind"] == "enum":
+                try:
+                    self.variants(item)
+                except FibrinError as e:
+                    raise FibrinError(f"{item['name']}: {e}") from e
         for field_pass in (False, True):
             for item, doc, opts in pending:
                 try:
@@ -642,6 +791,9 @@ class Interface:
                         self.add_function(item, doc, opts)
                 except FibrinError as e:
                     raise FibrinError(f"{item['name']}: {e}") from e
+        for owner, cls in enumerate(self.mod.classes):
+            if cls.record:
+                self.record_methods(owner, cls)
         for (_, name), modes in self.properties.items():
             if "get" not in modes:
                 raise FibrinError(f"setter {name!r} needs a getter")

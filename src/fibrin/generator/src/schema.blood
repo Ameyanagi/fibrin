@@ -60,6 +60,11 @@ pub struct Class {
     frozen: bool
     dynamic: bool
     references: Vec<TracedField>
+    parent: i64
+    variant: str
+    named: bool
+    aliases: Vec<str>
+    record: bool
 }
 
 @derive(std.Json)

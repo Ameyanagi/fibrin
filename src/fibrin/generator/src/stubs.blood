@@ -70,6 +70,9 @@ fn stub_fn(m: Module, f: Function, mut out: str) {
     if f.is_setter() { out.push("$pad@${f.name}.setter\n") }
     let prefix = if f.asyncio { "async " } else { "" }
     let result = if f.ctor() { "None" }
+        else if f.receiver == "record" && f.operator() { "bool" }
+        else if f.receiver == "record" && f.name == "__replace__" { "Self" }
+        else if f.receiver == "record" && f.name == "__getnewargs_ex__" { "tuple[tuple[()], dict[str, Any]]" }
         else if f.kind == "method" && f.name == "__next__" && m.types[f.result].kind == "Option" {
             m.types[m.types[f.result].children[0]].hint.clone()
         } else if f.inplace() && m.types[f.result].kind == "()" { "Self" }
@@ -82,7 +85,8 @@ fn stub_fn(m: Module, f: Function, mut out: str) {
 
 fn stub_class(m: Module, tag: u64, mut out: str) {
     let cls = m.classes[tag]
-    let base = if cls.kind == "enum" { "(Enum)" } else if cls.kind == "int_enum" { "(IntEnum)" } else { "" }
+    let base = if cls.kind == "enum" { "(Enum)" } else if cls.kind == "int_enum" { "(IntEnum)" }
+        else if cls.parent >= 0 { "(${m.classes[cls.parent.to_u64()].name})" } else { "" }
     if cls.kind == "class" && !cls.subclass { out.push("@final\n") }
     out.push("class ${cls.name}$base:\n")
     let start = out.len()
@@ -113,8 +117,20 @@ fn stub_class(m: Module, tag: u64, mut out: str) {
                 }
             }
         }
+    } else if cls.kind == "union" {
+        for f in m.functions {
+            if f.owner == tag.to_i64() { stub_fn(m, f, mut out) }
+        }
+        for child in 0..m.classes.len() {
+            if m.classes[child].parent != tag.to_i64() { continue }
+            let body = ""
+            stub_class(m, child, mut body)
+            for line in body.split("\n") {
+                if !line.is_empty() { out.push("    $line\n") }
+            }
+        }
     } else {
-        for member in cls.members { out.push("    $member = ...\n") }
+        for member in cls.aliases { out.push("    $member = ...\n") }
     }
     if start == out.len() { out.push("    ...\n") }
     out.push("\n")
@@ -134,7 +150,9 @@ fn stub(m: Module) -> str {
     for e in m.exceptions {
         out.push("class ${e.name}(${e.base}): ...\n\n")
     }
-    for i in 0..m.classes.len() { stub_class(m, i, mut out) }
+    for i in 0..m.classes.len() {
+        if m.classes[i].parent < 0 { stub_class(m, i, mut out) }
+    }
     for f in m.functions { if f.owner < 0 { stub_fn(m, f, mut out) } }
     out
 }

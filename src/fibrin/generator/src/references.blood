@@ -7,7 +7,7 @@ priv fn trace_value(m: Module, index: u64, expr: str) -> str {
     if !t.traced { return "" }
     if t.kind == "py.Object" { return "refs.keep($expr)" }
     if t.kind == "py.Error" { return "if $expr.value() is .Some(obj) { refs.keep(obj) }" }
-    if t.kind == "class" { return "fibrin_trace_class_${t.tag}($expr, mut refs)" }
+    if t.kind == "class" || t.kind == "union" { return "fibrin_trace_class_${t.tag}($expr, mut refs)" }
     "fibrin_trace_$index($expr, mut refs)"
 }
 
@@ -40,14 +40,39 @@ priv fn trace_container(m: Module, t: Type, mut out: str) {
     }
 }
 
+priv fn trace_union(m: Module, tag: u64, mut out: str) {
+    out.push("    match v {\n")
+    for cls in m.classes {
+        if cls.parent != tag.to_i64() { continue }
+        let bindings: Vec<str> = []
+        let visit = ""
+        for i in 0..cls.members.len() {
+            let key = "${cls.variant}.${cls.members[i]}"
+            let binding = "_"
+            for field in m.classes[tag].references {
+                if field.name == key {
+                    binding = "item$i"
+                    visit.push("            ${trace_value(m, field.ty, binding)}\n")
+                }
+            }
+            bindings.push(binding)
+        }
+        out.push("        ${variant_pattern(cls, bindings)} => {\n$visit        },\n")
+    }
+    out.push("    }\n")
+}
+
 fn emit_visitors(m: Module, mut out: str) {
     for tag in 0..m.classes.len() {
         let cls = m.classes[tag]
         if cls.references.is_empty() { continue }
         out.push("\npriv fn fibrin_trace_class_$tag(v: ${cls.symbol}, mut refs: py.References) {\n")
-        for field in cls.references {
-            let value = trace_value(m, field.ty, "v.r#${field.name}")
-            out.push("    $value\n")
+        if cls.kind == "union" { trace_union(m, tag, mut out) }
+        else {
+            for field in cls.references {
+                let value = trace_value(m, field.ty, "v.r#${field.name}")
+                out.push("    $value\n")
+            }
         }
         out.push("}\n")
         out.push("\npriv fn fibrin_links_$tag(v: ${cls.symbol}) -> py.References {\n")
@@ -55,7 +80,7 @@ fn emit_visitors(m: Module, mut out: str) {
     }
     for i in 0..m.types.len() {
         let t = m.types[i]
-        if !t.traced || t.kind == "class" || t.kind == "py.Object" || t.kind == "py.Error" { continue }
+        if !t.traced || t.kind == "class" || t.kind == "union" || t.kind == "py.Object" || t.kind == "py.Error" { continue }
         out.push("\npriv fn fibrin_trace_$i(v: ${t.blood}, mut refs: py.References) {\n")
         trace_container(m, t, mut out)
         out.push("}\n")

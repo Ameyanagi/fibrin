@@ -48,6 +48,7 @@ pub extern service Python {
     fn commit_links() = "fb_commit_links"
     fn instance(tag: u64, box_id: u64, refs: [u64]) -> u64 = "fb_instance"
     fn type_ref(tag: u64) -> u64 = "fb_type"
+    fn variant_tag(o: u64, parent: u64) -> i64 = "fb_variant_tag"
     fn buffer_ref(o: u64) -> u64 = "fb_buffer"
     fn buffer_info(o: u64, field: u64, dim: u64) -> i64 = "fb_buffer_info"
     fn buffer_format(o: u64) -> u64 = "fb_buffer_format"

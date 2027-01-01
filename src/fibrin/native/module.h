@@ -50,6 +50,7 @@ typedef struct {
     PyMethodDef *statics;
     FbCreate create;
     const char *match_args;
+    int parent;
 } FbTypeSpec;
 
 typedef struct {

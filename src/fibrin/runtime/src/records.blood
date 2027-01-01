@@ -1,0 +1,36 @@
+namespace py
+
+/// Extract the runtime class without trusting an overriding __class__ property.
+pub fn Object.type_object(o: Object) -> Object needs { Python } fails { Error } {
+    builtin("type")?.call([o])?
+}
+
+pub fn Object.hash(o: Object) -> i64 needs { Python } fails { Error } {
+    builtin("hash")?.call([o])?.as_i64()?
+}
+
+// Generated field snapshots precede any calls into Python. No native borrow
+// remains live during a user's __repr__, __eq__, __hash__ or constructor.
+pub fn record_repr(o: Object, fields: [str], values: [Object]) -> str needs { Python } fails { Error } {
+    let out = o.type_object()?.getattr("__qualname__")?.as_str()?
+    out.push("(")
+    for i in 0..values.len() {
+        if i > 0 { out.push(", ") }
+        out.push(fields[i])
+        out.push("=")
+        out.push(values[i].repr()?)
+    }
+    out.push(")")
+    out
+}
+
+pub fn record_kwargs(fields: [str], values: [Object]) -> Object needs { Python } fails { Error } {
+    let kwargs = dict()?
+    for i in 0..fields.len() { kwargs.set(string(fields[i])?, values[i])? }
+    kwargs
+}
+
+pub fn record_replace(o: Object, kwargs: Object, changes: Object) -> Object needs { Python } fails { Error } {
+    let _ = kwargs.method("update", [changes])?
+    o.type_object()?.call_kw([], kwargs)?
+}

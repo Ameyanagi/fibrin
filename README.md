@@ -73,6 +73,28 @@ A struct with public fields gets a constructor and properties. Define `Type.new`
 
 Use `Result<T, E>` or `fails { E }` to raise an exception. Mark a Blood error type with `/// @py(exception="ValueError")` to expose a custom Python exception derived from `ValueError`. The [error guide](docs/errors.md) covers nested results, callback tracebacks, chaining and exception notes.
 
+### Records and enums
+
+Use `@py(record)` for a struct with an automatic constructor when you want field-based equality, a readable `repr`, pickling, and `__replace__`. Add `frozen` for read-only fields and a hash based on the values. Add `order` for ordering or `kw_only` for a keyword-only constructor. [See examples and details](docs/classes.md).
+
+```rust
+pub enum Message {
+    Ping
+    Text(str)
+    Move { x: i64, y: i64 }
+}
+```
+
+```python
+point = Message.Move(3, y=5)
+assert isinstance(point, Message)
+match point:
+    case Message.Move(x, y):
+        print(x + y)
+```
+
+Each variant of an enum with data is a frozen native class. A fieldless enum becomes a Python `Enum` or, with `@py(int_enum)`, an `IntEnum`.
+
 ### Holding a Python callback
 
 ```rust
@@ -149,12 +171,14 @@ For multi-interpreter builds, mixed projects, portable Linux wheels and Python b
 
 ## Current coverage
 
-- Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, fieldless enums, structs, and dynamic Python objects.
+- Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, enums with or without payloads, structs, and dynamic Python objects.
 - Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
 - Standard CPython stable ABI from 3.11, version-specific builds, free-threaded CPython, and per-interpreter state.
 - Native Linux and Apple Silicon builds. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
 
 ## Development
+
+The [testing guide](docs/testing.md) describes how to exercise a release wheel under concurrency and run the native bridge with sanitizers.
 
 ```sh
 python -m pip install -e '.[test]'

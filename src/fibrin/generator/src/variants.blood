@@ -1,0 +1,37 @@
+namespace fibrin_gen
+
+// A native variant stores the whole enum. Field access and conversion use
+// compiler-checked patterns, so no layout assumptions cross the C boundary.
+fn variant_pattern(cls: Class, bindings: Vec<str>) -> str {
+    let prefix = ".r#${cls.variant}"
+    if cls.members.is_empty() { return prefix }
+    let args = ""
+    for i in 0..cls.members.len() {
+        let field = if cls.named { "r#${cls.members[i]}: " } else { "" }
+        let binding = if bindings.is_empty() { "_" } else { bindings[i] }
+        append_arg(mut args, "$field$binding")
+    }
+    if cls.named { "$prefix { $args }" } else { "$prefix($args)" }
+}
+
+fn variant_field(cls: Class, field: str) -> str {
+    let bindings: Vec<str> = []
+    for name in cls.members {
+        bindings.push(if name == field { "item" } else { "_" })
+    }
+    let pattern = variant_pattern(cls, bindings)
+    "match instance { $pattern => item.clone(), _ => fail py.runtime_error(\"unexpected enum variant\") }"
+}
+
+fn write_union(m: Module, t: Type) -> str {
+    let out = "let tag: u64 = match v {\n"
+    for tag in 0..m.classes.len() {
+        let cls = m.classes[tag]
+        if cls.parent == t.tag {
+            out.push("        ${variant_pattern(cls, [])} => $tag,\n")
+        }
+    }
+    let links = if t.traced { ", fibrin_links_${t.tag}(v)" } else { "" }
+    out.push("    }\n    py.instance(tag, v.clone()$links)?")
+    out
+}

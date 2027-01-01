@@ -105,6 +105,25 @@ static int add_match_args(PyObject *type, const char *names) {
     return rc;
 }
 
+/* A data-carrying enum has a non-instantiable base and a native subtype
+ * per variant. Nested names keep inspect, pickle and pattern matching in
+ * agreement. The base has no payload, each subtype owns its own pool. */
+static PyObject *make_variant(PyObject *module, const FbTypeSpec *spec, PyObject *parent) {
+    PyObject *bases = PyTuple_Pack(1, parent);
+    if (!bases) return NULL;
+    PyObject *type = PyType_FromModuleAndSpec(module, spec->spec, bases);
+    Py_DECREF(bases);
+    if (!type) return NULL;
+    PyObject *name = PyObject_GetAttrString(parent, "__qualname__");
+    PyObject *qualname = name ? PyUnicode_FromFormat("%U.%s", name, spec->name) : NULL;
+    Py_XDECREF(name);
+    if (!qualname || PyObject_SetAttrString(type, "__qualname__", qualname) < 0 ||
+        PyObject_SetAttrString(parent, spec->name, type) < 0)
+        Py_CLEAR(type);
+    Py_XDECREF(qualname);
+    return type;
+}
+
 int fb_module_exec(PyObject *m, const FbModule *module) {
     FbState *state = PyModule_GetState(m);
     if (!state) return -1;
@@ -120,10 +139,18 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
         if (register_error(m, error) < 0) return -1;
     for (size_t i = 0; i < state->count; i++) {
         const FbTypeSpec *spec = &module->types[i];
-        PyObject *type =
-            spec->spec ? PyType_FromModuleAndSpec(m, spec->spec, NULL) : make_enum(m, spec);
+        PyObject *type;
+        if (spec->parent >= 0) {
+            if ((size_t)spec->parent >= i || !spec->spec) {
+                PyErr_SetString(PyExc_SystemError, "invalid Fibrin variant definition");
+                return -1;
+            }
+            type = make_variant(m, spec, state->types[spec->parent].type);
+        } else {
+            type = spec->spec ? PyType_FromModuleAndSpec(m, spec->spec, NULL) : make_enum(m, spec);
+        }
         if (!type) return -1;
-        state->types[i] = (FbType){type, spec->drop, 0};
+        state->types[i] = (FbType){type, spec->drop, 0, spec->parent};
         if (spec->create) {
             state->types[i].pool = spec->create();
             if (!state->types[i].pool) {
@@ -132,7 +159,7 @@ int fb_module_exec(PyObject *m, const FbModule *module) {
                 return -1;
             }
         }
-        if (PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
+        if (spec->parent < 0 && PyModule_AddObjectRef(m, spec->name, type) < 0) return -1;
         if (spec->match_args && add_match_args(type, spec->match_args) < 0) return -1;
         for (PyMethodDef *method = spec->statics; method && method->ml_name; method++)
             if (add_static(m, type, method) < 0) return -1;

@@ -9,7 +9,7 @@ def test_generated_stubs(core_wheel, tmp_path):
     (tmp_path / "use.py").write_text(
         """\
 from typing import assert_type
-from fibrin_probe import Countdown, Counter, Number, Point, add, nested
+from fibrin_probe import Countdown, Counter, Message, Number, Point, Ticket, add, nested
 
 assert_type(add(3, right=4), int)
 assert_type(Counter(2).twice, int)
@@ -20,6 +20,15 @@ a = Number(3)
 a += Number(1)
 assert_type(a, Number)
 assert_type(a + a, Number)
+assert_type(Message.Text("hello"), Message.Text)
+assert_type(Message.Ping().is_ping, bool)
+assert_type(Message.Ping().shifted(), Message)
+assert_type(Ticket(serial=1, zone="A").__replace__(serial=2), Ticket)
+match Message.new("hello"):
+    case Message.Text(value):
+        assert_type(value, str)
+    case Message.Move(x, row):
+        assert_type(row, int)
 match Point(1, 2):
     case Point(1, y):
         assert_type(y, float)
