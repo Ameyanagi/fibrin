@@ -18,7 +18,12 @@ fn emit_record(m: Module, tag: u64, mut out: str) {
     }
     let services = "needs { py.Python } fails { py.Error }"
     out.push("\npriv fn fibrin_fields_$tag(o: py.Object) -> Vec<py.Object> $services {\n")
-    out.push("    let v = py.native_value<${cls.symbol}>(o, $tag, false)?\n")
+    if cls.shared {
+        out.push("    let saved = py.native_shared<${cls.symbol}>(o, $tag, false)?\n")
+        out.push("    defer Shared.release(move saved)\n")
+        out.push("    let result = saved.with { v => try fibrin_record_$tag(v) }\n    result?\n}\n")
+        out.push("\npriv fn fibrin_record_$tag(v: ${cls.symbol}) -> Vec<py.Object> $services {\n")
+    } else { out.push("    let v = py.native_value<${cls.symbol}>(o, $tag, false)?\n") }
     if cls.parent >= 0 {
         let pat = variant_pattern(cls, bindings)
         out.push("    let $pat = v else { fail py.runtime_error(\"unexpected enum variant\") }\n")

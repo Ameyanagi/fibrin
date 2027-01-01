@@ -94,4 +94,23 @@ Converting a native class argument to its Blood struct takes a snapshot. Returni
 
 Use `py.Object` and `py.Error` fields to retain Python objects and exceptions between calls. Fibrin traces fields through supported collections, both branches of `Result`, and nested structs and enum payloads in the binding namespace. The nested types may be private or marked `@py(skip)`. A `py.Buffer` is valid only for the current call. Store its owner as `py.Object` and use `.buffer()?` to acquire a fresh view.
 
-Every native instance supports weak references. Add `@py(dict)` to allow arbitrary Python attributes or `@py(subclass)` to allow Python subclasses. Overlapping calls that borrow one native receiver raise `RuntimeError`. A `mut` call commits the new value on success and on a declared failure. A checked runtime trap leaves the previous value in place.
+Every native instance supports weak references. Add `@py(dict)` to allow arbitrary Python attributes or `@py(subclass)` to allow Python subclasses.
+
+## Snapshots and failures
+
+Read methods can overlap, including callbacks that reenter Python. A method sees the receiver as it was at the start of the call. Fibrin shares storage for receivers containing strings and collections, so reading a single element does not copy the collection. Returning a whole list still converts all its elements.
+
+A `mut` call takes an exclusive borrow and works on a copy. It commits the new value on success and on a declared failure. A conflicting borrow raises `RuntimeError` immediately. Readers that already have a snapshot can finish on the old value. Use a Python lock to serialize competing writers.
+
+A checked trap, such as an out-of-bounds index, leaves the previous value in place. Fibrin releases the Python references and borrow guards. Blood 0.0.28 can skip cleanup of live Blood values on a native trap, including the receiver snapshot. For recoverable errors, validate inputs and use `fails` or `Result`. For example, check an index before indexing a vector.
+
+```blood
+pub struct Samples { values: Vec<f64> }
+
+pub fn Samples.at(s: Samples, i: u64) -> f64 fails { py.Error } {
+    if i >= s.values.len() { fail py.index_error("sample index out of range") }
+    s.values[i]
+}
+```
+
+Ordinary Blood recursion also uses the native stack. Use a loop or impose a depth limit when processing untrusted recursive inputs.

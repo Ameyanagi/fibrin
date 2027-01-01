@@ -1,4 +1,5 @@
 #include "frame.h"
+#include <limits.h>
 
 #ifdef Py_TARGET_ABI3T
 /* abi3t makes PyObject opaque. The type owns a block of relative data
@@ -84,9 +85,7 @@ static PyObject *capture_links(const uint64_t *refs, size_t count) {
     return links;
 }
 
-static int borrow_links(PyObject *links) {
-    if (!links) return 0;
-    FbFrame *f = fb_frame;
+static int index_links(FbFrame *f, PyObject *links) {
     if (!f->borrowed_links) f->borrowed_links = PyDict_New();
     if (!f->borrowed_links) return -1;
     Py_ssize_t n = PyTuple_Size(links);
@@ -96,6 +95,56 @@ static int borrow_links(PyObject *links) {
         if (PyDict_SetItem(f->borrowed_links, key, value) < 0) return -1;
     }
     return 0;
+}
+
+/* Keep the immutable snapshot alive. Most reads touch no Python fields at
+ * all, so avoid rebuilding a dictionary proportional to the receiver. */
+static int borrow_links(PyObject *links) {
+    FbFrame *f = fb_frame;
+    if (!links || links == f->roots) return 0;
+    if (!f->roots) {
+        f->roots = Py_NewRef(links);
+        return 0;
+    }
+    if (index_links(f, f->roots) < 0) return -1;
+    Py_DECREF(f->roots);
+    f->roots = Py_NewRef(links);
+    return 0;
+}
+
+PyObject *fb_lookup_root(FbFrame *f, FbRef ref) {
+    if (f->roots) {
+        Py_ssize_t n = PyTuple_Size(f->roots);
+        if (n > 16) {
+            if (index_links(f, f->roots) < 0) return NULL;
+            Py_CLEAR(f->roots);
+        } else {
+            for (Py_ssize_t i = 0; i < n; i += 2) {
+                PyObject *key = PyTuple_GetItem(f->roots, i);
+                if (PyLong_AsUnsignedLongLong(key) == ref) return PyTuple_GetItem(f->roots, i + 1);
+            }
+        }
+    }
+    if (!f->borrowed_links) return NULL;
+    PyObject *key = PyLong_FromUnsignedLongLong(ref);
+    if (!key) return NULL;
+    PyObject *value = PyDict_GetItemWithError(f->borrowed_links, key);
+    Py_DECREF(key);
+    return value;
+}
+
+/* Readers only hold this count until their independent snapshot is ready.
+ * Never wait for a writer, which may have called back into Python. */
+static bool borrow(FbInstance *instance, bool write) {
+    int expected = 0;
+    if (write)
+        return atomic_compare_exchange_strong_explicit(&instance->borrows, &expected, -1,
+                                                       memory_order_acquire, memory_order_relaxed);
+    do {
+        if (expected < 0 || expected == INT_MAX) return false;
+    } while (!atomic_compare_exchange_weak_explicit(&instance->borrows, &expected, expected + 1,
+                                                    memory_order_acquire, memory_order_relaxed));
+    return true;
 }
 
 /* Py_TYPE checks the actual type. Python's __class__ override must never
@@ -117,7 +166,7 @@ uint64_t fb_native(FbRef ref, uint64_t tag, bool guard) {
     }
     if (fb_frame->guard == instance) return instance->handle;
     FbInstance **owner = guard ? &fb_frame->guard : &fb_frame->snapshot;
-    if (*owner || atomic_exchange_explicit(&instance->busy, true, memory_order_acquire)) {
+    if (*owner || !borrow(instance, guard)) {
         PyErr_SetString(PyExc_RuntimeError, "Blood instance is already borrowed");
         return 0;
     }
@@ -129,7 +178,7 @@ uint64_t fb_native(FbRef ref, uint64_t tag, bool guard) {
 
 void fb_end_snapshot(void) {
     if (fb_frame->snapshot) {
-        atomic_store_explicit(&fb_frame->snapshot->busy, false, memory_order_release);
+        atomic_fetch_sub_explicit(&fb_frame->snapshot->borrows, 1, memory_order_release);
         fb_frame->snapshot = NULL;
     }
 }
@@ -189,7 +238,7 @@ FbRef fb_instance(uint64_t tag, uint64_t handle, const uint64_t *refs, size_t co
      * fails Blood retains responsibility for dropping the box. */
     FbRef token = fb_keep(self);
     if (token) {
-        atomic_init(&obj->busy, false);
+        atomic_init(&obj->borrows, 0);
         obj->pool = cls->pool;
         obj->handle = handle;
         obj->drop = cls->drop;

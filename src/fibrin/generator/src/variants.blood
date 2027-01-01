@@ -27,15 +27,13 @@ fn variant_field(cls: Class, field: str) -> str {
     "match instance { $pattern => item.clone(), _ => fail py.runtime_error(\"unexpected enum variant\") }"
 }
 
-fn write_union(m: Module, t: Type) -> str {
-    let out = "let tag: u64 = match v {\n"
+fn emit_tag(m: Module, t: Type, mut out: str) {
+    out.push("    let tag: u64 = match v {\n")
     for tag in 0..m.classes.len() {
         let cls = m.classes[tag]
         if cls.parent == t.tag {
             out.push("        ${variant_pattern(cls, [])} => $tag,\n")
         }
     }
-    let links = if t.traced { ", fibrin_links_${t.tag}(v)" } else { "" }
-    out.push("    }\n    py.instance(tag, v.clone()$links)?")
-    out
+    out.push("    }\n")
 }

@@ -56,6 +56,7 @@ fn emit_body(m: Module, f: Function, mut out: str) {
         return
     }
     let extra = if m.types[f.result].fallible { ", \"${f.error}\"" } else { "" }
+    let own = (kind == "class" || kind == "union") && f.kind != "read_field" && f.kind != "const"
     let next = f.kind == "method" && f.name == "__next__" && kind == "Option"
     if f.nogil {
         out.push("    let result = {\n        FibrinThread.release()\n        defer FibrinThread.acquire()\n        $call\n    }\n")
@@ -64,6 +65,9 @@ fn emit_body(m: Module, f: Function, mut out: str) {
         // Only .None ends iteration. .Some(py.none()?) is a value.
         out.push("    let .Some(item) = result else { fail py.stop_iteration() }\n")
         out.push("    fibrin_write_${m.types[f.result].children[0]}(item$extra)?\n")
+    } else if own {
+        let value = if f.nogil { "move result" } else { call }
+        out.push("    fibrin_own_${f.result}($value)?\n")
     } else if f.nogil {
         out.push("    fibrin_write_${f.result}(result$extra)?\n")
     } else {
@@ -98,22 +102,33 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
     }
     if f.operator() { out.push("    py.Python.converting_operand(false)\n") }
     if f.borrowed() {
-        let owner = m.classes[f.owner.to_u64()].symbol
+        let cls = m.classes[f.owner.to_u64()]
+        let owner = cls.symbol
         let args = "${mut_arg}instance"
         for i in 0..f.args.len() { args.push(", a$i") }
         out.push("    let obj = py.receiver()?\n")
-        if m.classes[f.owner.to_u64()].kind == "union" {
-            out.push("    let instance = py.variant_value<$owner>(obj, ${f.owner})?\n")
-        } else { out.push("    let instance = py.native_value<$owner>(obj, ${f.owner}, true)?\n") }
+        let tag = if cls.kind == "union" { "py.variant_tag(obj, ${f.owner})?" } else { "${f.owner}" }
+        let write = f.receiver == "mut"
+        if !cls.shared {
+            out.push("    let instance = py.native_value<$owner>(obj, $tag, $write)?\n")
+        } else if write {
+            out.push("    let instance = fibrin_snapshot_${f.owner}(obj, $tag, true)?\n")
+        } else {
+            out.push("    let saved = py.native_shared<$owner>(obj, $tag, false)?\n")
+            out.push("    defer Shared.release(move saved)\n")
+        }
         if f.receiver == "mut" {
             out.push("    let result = try fibrin_method_$index($args)\n")
-            if m.classes[f.owner.to_u64()].references.is_empty() {
-                out.push("    py.commit(obj, ${f.owner}, move instance)?\n")
+            let commit = if cls.shared { "commit_shared" } else { "commit" }
+            if cls.references.is_empty() {
+                out.push("    py.$commit(obj, ${f.owner}, move instance)?\n")
             } else {
                 out.push("    let refs = fibrin_links_${f.owner}(instance)\n")
-                out.push("    py.commit(obj, ${f.owner}, move instance, refs)?\n")
+                out.push("    py.$commit(obj, ${f.owner}, move instance, refs)?\n")
             }
             out.push("    result?\n")
+        } else if cls.shared {
+            out.push("    let result = saved.with { instance => try fibrin_method_$index($args) }\n    result?\n")
         } else { out.push("    fibrin_method_$index($args)?\n") }
     } else {
         emit_body(m, f, mut out)
@@ -137,12 +152,19 @@ fn blood_adapter(m: Module) -> str {
     for i in 0..m.functions.len() { emit_adapter(m, m.functions[i], i, mut out) }
     for i in 0..m.classes.len() {
         let cls = m.classes[i]
+        if cls.shared && cls.parent < 0 {
+            out.push("\npriv fn fibrin_snapshot_$i(o: py.Object, tag: u64, guard: bool) -> ${cls.symbol} needs { py.Python } fails { py.Error } {\n")
+            out.push("    let saved = py.native_shared<${cls.symbol}>(o, tag, guard)?\n")
+            out.push("    defer Shared.release(move saved)\n    saved.with { v => v.clone() }\n}\n")
+        }
         if cls.kind == "class" {
             if cls.record { emit_record(m, i, mut out) }
+            let create = if cls.shared { "create_shared_pool" } else { "create_pool" }
+            let drop = if cls.shared { "release_shared" } else { "release_instance" }
             out.push("\n@export(\"fb_create_$i\")\npub fn fibrin_create_$i() -> u64 {\n")
-            out.push("    py.create_pool<${cls.symbol}>()\n}\n")
+            out.push("    py.$create<${cls.symbol}>()\n}\n")
             out.push("\n@export(\"fb_drop_$i\")\npub fn fibrin_drop_$i(pool: u64, slot: u64) {\n")
-            out.push("    py.release_instance<${cls.symbol}>(pool, slot)\n}\n")
+            out.push("    py.$drop<${cls.symbol}>(pool, slot)\n}\n")
         }
     }
     out

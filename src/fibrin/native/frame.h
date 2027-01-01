@@ -51,7 +51,8 @@ typedef struct {
 #endif
         uint64_t handle;
     uint64_t pool;
-    atomic_bool busy;
+    /* -1 for a mutating call, otherwise the number of snapshot readers. */
+    atomic_int borrows;
     FbDrop drop;
     /* An immutable tuple of (token, object) pairs, or NULL. */
     PyObject *links;
@@ -103,6 +104,7 @@ typedef struct FbFrame {
     FbInstance *guard;
     PyObject *guard_object;
     FbInstance *snapshot;
+    PyObject *roots;
     PyObject *borrowed_links;
     PyObject *pending_links;
     FbLocal small[16];
@@ -114,6 +116,7 @@ PyObject *fb_finish(FbFrame *frame, FbRef result);
 void fb_trap(void);
 FbRef fb_keep(PyObject *owned);
 PyObject *fb_lookup(FbRef ref);
+PyObject *fb_lookup_root(FbFrame *frame, FbRef ref);
 void fb_detach(void);
 void fb_attach(void);
 #endif

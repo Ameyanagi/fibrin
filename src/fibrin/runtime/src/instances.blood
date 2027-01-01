@@ -1,19 +1,34 @@
 namespace py
 
-// One shared Blood handle per Python class. A slot belongs exclusively to its
-// live PyObject and can be recycled only by that object's deallocator. A pool
-// is never checked out while user code, Python callbacks or destructors run.
+// One hot box per class. A slot belongs to a live Python object. Keep the
+// class lock only while exchanging handles or copying small inline values.
 priv struct Pool<T> {
     slots: Vec<Option<T>>
     vacant: Vec<u64>
 }
 
-pub fn create_pool<T: std.Portable + std.Storable>() -> u64 {
-    let pool = Pool<T> { slots: [], vacant: [] }
-    match std.hot.try_box_new_shared(pool) { .Ok(id) => id, .Err(_) => 0 }
+priv fn empty_pool<T: ?Discard>() -> Pool<T> {
+    Pool<T> { slots: Vec.new_linear<Option<T>>(), vacant: [] }
 }
 
-priv fn acquire<T: std.Storable>(id: u64) -> Option<Pool<T>> {
+priv fn drain<T: std.Portable + std.Shareable>(move pool: Pool<Shared<T>>) {
+    Vec.drain_with(move pool.slots) { move item =>
+        if move item is .Some(value) { Shared.release(move value) }
+    }
+}
+
+pub fn create_pool<T: std.Portable + std.Storable>() -> u64 {
+    match std.hot.try_box_new_shared(empty_pool<T>()) { .Ok(id) => id, .Err(_) => 0 }
+}
+
+pub fn create_shared_pool<T: std.Portable + std.Shareable + std.Storable>() -> u64 {
+    match std.hot.try_box_new_shared(empty_pool<Shared<T>>()) {
+        .Ok(id) => id,
+        .Err(p) => { drain(move p); 0 },
+    }
+}
+
+priv fn acquire<T: ?Discard + std.Storable>(id: u64) -> Option<Pool<T>> {
     loop {
         match std.hot.try_box_claim<Pool<T>>(id) {
             .Claimed(value) => break .Some(value),
@@ -23,49 +38,69 @@ priv fn acquire<T: std.Storable>(id: u64) -> Option<Pool<T>> {
     }
 }
 
-priv fn insert<T: std.Storable>(id: u64, move v: T) -> u64 {
-    let .Some(pool) = acquire<T>(id) else { return 0 }
+priv fn insert<T: ?Discard + std.Storable>(id: u64, move v: T) -> Result<u64, T> {
+    let .Some(pool) = acquire<T>(id) else { return .Err(v) }
     defer std.hot.box_put(id, move pool)
     if !pool.vacant.is_empty() {
         let i = pool.vacant.pop() ?? 0
-        pool.slots[i] = .Some(v)
-        return i + 1
+        let old = std.mem.replace(mut pool.slots[i], .Some(v))
+        if move old is .Some(value) { return .Err(value) }
+        return .Ok(i + 1)
     }
-    pool.slots.push(.Some(v))
-    pool.slots.len()
+    pool.slots.push_linear(.Some(v))
+    .Ok(pool.slots.len_linear())
 }
 
-priv fn snapshot<T: std.Storable + std.Clone>(id: u64, slot: u64) -> Option<T> {
+priv fn snapshot<T: ?Discard + std.Storable, R: ?Discard>(id: u64, slot: u64, copy: |T| -> R from {}) -> Option<R> {
     let .Some(pool) = acquire<T>(id) else { return .None }
     defer std.hot.box_put(id, move pool)
-    if slot == 0 { return .None }
-    pool.slots.get_cloned(slot - 1) ?? .None
+    if slot == 0 || slot > pool.slots.len_linear() { return .None }
+    if pool.slots[slot - 1] is .Some(value) { return .Some(copy(value)) }
+    .None
 }
 
-priv fn update<T: std.Storable>(id: u64, slot: u64, move v: T) -> bool {
-    let .Some(pool) = acquire<T>(id) else { return false }
-    defer std.hot.box_put(id, move pool)
-    if slot == 0 || slot > pool.slots.len() || pool.slots[slot - 1].is_none() { return false }
-    pool.slots[slot - 1] = .Some(v)
-    true
+// Dispose of the displaced value and an emptied high-water pool outside
+// the lock. Slot zero is reserved for retiring the entire module's pool.
+priv struct Change<T> {
+    ok: bool
+    old: Option<T>
+    retired: Option<Pool<T>>
+}
+
+priv fn exchange<T: ?Discard + std.Storable>(id: u64, slot: u64, move v: Option<T>) -> Change<T> {
+    if slot == 0 {
+        let pool = std.hot.try_box_into_inner<Pool<T>>(id)
+        return Change { ok: false, old: v, retired: pool }
+    }
+    let .Some(pool) = acquire<T>(id) else { return Change { ok: false, old: v, retired: .None } }
+    let i = slot - 1
+    if i >= pool.slots.len_linear() || pool.slots[i] is .None {
+        std.hot.box_put(id, move pool)
+        return Change { ok: false, old: v, retired: .None }
+    }
+    if v is .None { pool.vacant.push(i) }
+    let old = std.mem.replace(mut pool.slots[i], move v)
+    if pool.vacant.len() > 256 && pool.vacant.len() == pool.slots.len_linear() {
+        std.hot.box_put(id, empty_pool<T>())
+        return Change { ok: true, old, retired: .Some(pool) }
+    }
+    std.hot.box_put(id, move pool)
+    Change { ok: true, old, retired: .None }
+}
+
+priv fn dispose<T: std.Portable + std.Shareable>(move change: Change<Shared<T>>) -> bool {
+    let Change { ok, old, retired } = move change
+    if move old is .Some(value) { Shared.release(move value) }
+    if move retired is .Some(pool) { drain(move pool) }
+    ok
 }
 
 pub fn release_instance<T: std.Storable>(id: u64, slot: u64) {
-    if slot == 0 {
-        let _ = std.hot.try_box_drop<Pool<T>>(id)
-        return
-    }
-    let .Some(pool) = acquire<T>(id) else { return }
-    defer std.hot.box_put(id, move pool)
-    let i = slot - 1
-    if i < pool.slots.len() && pool.slots[i].is_some() {
-        pool.slots[i] = .None
-        pool.vacant.push(i)
-        if pool.slots.len() == pool.vacant.len() && pool.slots.len() > 256 {
-            pool.slots = []
-            pool.vacant = []
-        }
-    }
+    let _ = exchange<T>(id, slot, .None)
+}
+
+pub fn release_shared<T: std.Storable + std.Portable + std.Shareable>(id: u64, slot: u64) {
+    let _ = dispose(exchange<Shared<T>>(id, slot, .None))
 }
 
 priv fn pool_id(tag: u64) -> u64 needs { Python } fails { Error } {
@@ -84,8 +119,7 @@ pub fn References.keep(mut refs: References, o: Object) { refs.tokens.push(o.id)
 
 pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T, refs: References = References {}) -> Object needs { Python } fails { Error } {
     let id = pool_id(tag)?
-    let slot = insert(id, move v)
-    if slot == 0 { fail runtime_error("invalid Blood class storage") }
+    let .Ok(slot) = insert(id, move v) else { fail runtime_error("invalid Blood class storage") }
     let token = Python.instance(tag, slot, refs.tokens)
     if token == 0 {
         release_instance<T>(id, slot)
@@ -94,30 +128,71 @@ pub fn instance<T: std.Portable + std.Storable>(tag: u64, move v: T, refs: Refer
     Object { id: token }
 }
 
-// Only the short native operation above borrows the pool. Methods receive an
-// isolated value. A checked Blood trap skips defers, so CPython releases the
-// receiver guard in fb_finish and the last committed value remains available.
+pub fn shared_instance<T: std.Portable + std.Shareable + std.Storable>(tag: u64, move v: T, refs: References = References {}) -> Object needs { Python } fails { Error } {
+    let id = pool_id(tag)?
+    let slot = match insert(id, Shared.new(move v)) {
+        .Ok(index) => index,
+        .Err(lost) => { Shared.release(move lost); fail runtime_error("invalid Blood class storage") },
+    }
+    let token = Python.instance(tag, slot, refs.tokens)
+    if token == 0 {
+        release_shared<T>(id, slot)
+        fail capture()
+    }
+    Object { id: token }
+}
+
+priv fn inline_value<T: std.Storable + std.Clone>(id: u64, slot: u64) -> Option<T> {
+    let .Some(pool) = acquire<T>(id) else { return .None }
+    defer std.hot.box_put(id, move pool)
+    if slot == 0 { return .None }
+    pool.slots.get_cloned(slot - 1) ?? .None
+}
+
 pub fn native_value<T: std.Storable + std.Clone>(o: Object, tag: u64, guard: bool) -> T needs { Python } fails { Error } {
     let id = pool_id(tag)?
     let slot = Python.native(o.id, tag, guard)
     if slot == 0 { fail capture() }
-    let value = snapshot<T>(id, slot)
+    let value = inline_value<T>(id, slot)
     if !guard { Python.end_snapshot() }
     let .Some(saved) = value else { fail runtime_error("stale native instance") }
     saved
 }
 
-pub fn variant_value<T: std.Storable + std.Clone>(o: Object, parent: u64) -> T needs { Python } fails { Error } {
-    let tag = Python.variant_tag(o.id, parent)
-    if tag < 0 { fail capture() }
-    native_value<T>(o, tag.to_u64(), false)?
+pub fn native_shared<T: std.Storable + std.Portable + std.Shareable>(o: Object, tag: u64, guard: bool) -> Shared<T> needs { Python } fails { Error } {
+    let id = pool_id(tag)?
+    let slot = Python.native(o.id, tag, guard)
+    if slot == 0 { fail capture() }
+    let value = snapshot<Shared<T>, Shared<T>>(id, slot) { v => v.share() }
+    if !guard { Python.end_snapshot() }
+    let .Some(saved) = move value else { fail runtime_error("stale native instance") }
+    saved
 }
 
-pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T, refs: References = References {}) needs { Python } fails { Error } {
+pub fn variant_tag(o: Object, parent: u64) -> u64 needs { Python } fails { Error } {
+    let tag = Python.variant_tag(o.id, parent)
+    if tag < 0 { fail capture() }
+    tag.to_u64()
+}
+
+priv fn prepare(o: Object, tag: u64, refs: References) -> (u64, u64) needs { Python } fails { Error } {
     let id = pool_id(tag)?
     let slot = Python.native(o.id, tag, true)
     if slot == 0 { fail capture() }
     check(Python.prepare_links(refs.tokens))?
-    if !update(id, slot, move value) { fail runtime_error("invalid native instance update") }
+    (id, slot)
+}
+
+pub fn commit<T: std.Storable>(o: Object, tag: u64, move value: T, refs: References = References {}) needs { Python } fails { Error } {
+    let (id, slot) = prepare(o, tag, refs)?
+    if !exchange(id, slot, .Some(value)).ok { fail runtime_error("invalid native instance update") }
+    Python.commit_links()
+}
+
+pub fn commit_shared<T: std.Storable + std.Portable + std.Shareable>(o: Object, tag: u64, move value: T, refs: References = References {}) needs { Python } fails { Error } {
+    let (id, slot) = prepare(o, tag, refs)?
+    if !dispose(exchange(id, slot, .Some(Shared.new(move value)))) {
+        fail runtime_error("invalid native instance update")
+    }
     Python.commit_links()
 }

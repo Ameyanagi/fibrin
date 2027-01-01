@@ -1,21 +1,37 @@
 namespace py
 
 test "instance slots recycle without sharing their values" {
-    let pool = create_pool<Vec<str>>()
+    let pool = create_pool<i64>()
     assert pool != 0
-    let one = insert<Vec<str>>(pool, ["one"])
-    let two = insert<Vec<str>>(pool, ["two"])
+    let .Ok(one) = insert<i64>(pool, 1) else { assert false; return }
+    let .Ok(two) = insert<i64>(pool, 2) else { assert false; return }
     assert one != two
-    release_instance<Vec<str>>(pool, one)
-    assert snapshot<Vec<str>>(pool, one).is_none()
-    let another = insert<Vec<str>>(pool, ["replacement"])
+    release_instance<i64>(pool, one)
+    assert snapshot<i64, i64>(pool, one, { v => v }).is_none()
+    let .Ok(another) = insert<i64>(pool, 3) else { assert false; return }
     assert one == another
-    let saved = snapshot<Vec<str>>(pool, two) ?? []
-    assert saved.len() == 1 && saved[0] == "two"
-    assert update<Vec<str>>(pool, two, ["changed"])
-    assert saved[0] == "two"
-    release_instance<Vec<str>>(pool, another)
-    release_instance<Vec<str>>(pool, two)
-    release_instance<Vec<str>>(pool, 0)
-    assert snapshot<Vec<str>>(pool, two).is_none()
+    assert snapshot<i64, i64>(pool, two, { v => v }) == .Some(2)
+    assert exchange<i64>(pool, two, .Some(4)).ok
+    release_instance<i64>(pool, another)
+    release_instance<i64>(pool, two)
+    release_instance<i64>(pool, 0)
+    assert snapshot<i64, i64>(pool, two, { v => v }).is_none()
+}
+
+test "readers keep the old shared value across a commit and pool retirement" {
+    let pool = create_shared_pool<Vec<str>>()
+    let slot = match insert<Shared<Vec<str>>>(pool, Shared.new(["original"])) {
+        .Ok(i) => i,
+        .Err(v) => { Shared.release(move v); assert false; return },
+    }
+    let .Some(saved) = snapshot<Shared<Vec<str>>, Shared<Vec<str>>>(pool, slot, { v => v.share() }) else {
+        assert false
+        return
+    }
+    assert saved.strong_count() == 2
+    assert dispose(exchange<Shared<Vec<str>>>(pool, slot, .Some(Shared.new(["updated"]))))
+    assert saved.strong_count() == 1
+    release_shared<Vec<str>>(pool, 0)
+    assert saved.with({ v => v[0] == "original" })
+    Shared.release(move saved)
 }

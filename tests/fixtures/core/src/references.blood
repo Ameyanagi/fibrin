@@ -40,3 +40,35 @@ pub struct Registry {
 pub fn Registry.clear(mut registry: Registry) {
     registry.entries = Map.new()
 }
+
+pub struct History { priv items: Vec<py.Object> }
+
+pub fn History.new(items: Vec<py.Object>) -> History { History { items: items.clone() } }
+pub fn History.__len__(h: History) -> u64 { h.items.len() }
+pub fn History.replace(mut h: History, item: py.Object) { h.items = [item] }
+pub fn History.last_after(h: History, f: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    let _ = f.call([])?
+    if h.items.is_empty() { fail py.index_error("empty history") }
+    h.items[h.items.len() - 1]
+}
+
+/// @py(frozen)
+pub struct Series { priv values: Vec<i64> }
+pub fn Series.new(n: u64, value: i64 = 1) -> Series {
+    Series { values: Vec.filled<i64>(n, value) }
+}
+pub fn Series.__len__(s: Series) -> u64 { s.values.len() }
+pub fn Series.__getitem__(s: Series, i: u64) -> i64 fails { py.Error } {
+    if i >= s.values.len() { fail py.index_error("outside series") }
+    s.values[i]
+}
+/// @py(nogil)
+pub fn Series.sum(s: Series) -> i64 {
+    let total = 0i64
+    for value in s.values { total += value }
+    total
+}
+pub fn Series.with_reader(s: Series, f: py.Object) -> u64 needs { py.Python } fails { py.Error } {
+    let _ = f.call([])?
+    s.values.len()
+}

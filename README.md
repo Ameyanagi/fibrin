@@ -71,7 +71,7 @@ pub fn apply(callback: py.Object, n: i64) -> py.Object needs { py.Python } fails
 
 The generated wrapper converts arguments first, calls the Blood function, then converts its result. It releases temporary Python references on return, failure or trap. Store a `py.Object` in an exported struct to keep the Python object alive across calls. Fibrin tracks these references through private fields, nested structs and supported containers. Untracked handles from a past call raise `ReferenceError`. See [Calling Python from Blood](docs/objects.md) for callbacks, scoped references and processing long streams.
 
-A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. A second call into the same borrowed object raises `RuntimeError`. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
+A struct with public fields gets a constructor and properties. Define `Type.new` to customize construction. An instance method borrows the first parameter of its own type. Use `mut` to update it. Read methods can run concurrently. See the [binding fixtures](tests/fixtures/core/src/core.blood) for complete examples.
 
 Use `Result<T, E>` or `fails { E }` to raise an exception. Mark a Blood error type with `/// @py(exception="ValueError")` to expose a custom Python exception derived from `ValueError`. The [error guide](docs/errors.md) covers nested results, callback tracebacks, chaining and exception notes.
 
@@ -127,7 +127,7 @@ pub fn Countdown.__next__(mut c: Countdown) -> Option<i64> {
 
 In Python, `list(Countdown(3))` gives `[3, 2, 1]`. With a `__next__` method, the default `__iter__` returns the same object. An in-place operator such as `__iadd__` can mutate its receiver and return `()` to keep the same Python object. See the [protocol examples](tests/fixtures/core/src/protocols.blood) for arithmetic, comparisons, indexing, assignment, iteration and context managers.
 
-Methods work with an isolated snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately.
+Methods work with a snapshot of the Blood value. A `mut` method commits its changes on return or a declared failure. A checked runtime trap such as division by zero leaves the last committed value intact. Python callbacks and changes to other objects take effect immediately. Use [declared errors](docs/classes.md#snapshots-and-failures) for invalid input. Blood 0.0.28 can abandon live allocations on a native trap.
 
 ### Threads and interpreters
 
@@ -137,7 +137,7 @@ On free-threaded CPython 3.13+, the default wheel targets the selected interpret
 
 To ship one wheel for both standard and free-threaded CPython 3.15+, run `fibrin build --release -i 3.15 --abi3t`. This targets both [stable ABIs](https://docs.python.org/3/c-api/stable.html) with a single `.abi3t.so` extension. Use `abi3 = "3.15t"` in `[tool.fibrin]` for the same result with pip or another build frontend.
 
-Threads can share instances. Overlapping method calls on a borrowed receiver raise `RuntimeError`. Use a Python lock around updates that must wait for one another. Access to shared mutable buffers also needs synchronization with other writers, especially native libraries.
+Threads can share instances. During a `mut` call, another read or update of that receiver raises `RuntimeError`. Readers that already have a snapshot can finish on the old value. Use a Python lock around updates that must wait for one another. Access to shared mutable buffers also needs synchronization with other writers, especially native libraries.
 
 Standard CPython builds target the 3.11 stable ABI by default. Set `abi3 = "3.12"` or a higher minimum under `[tool.fibrin]` to enable the per-interpreter GIL slot. Use `--no-abi3` to compile against the exact interpreter instead. Classes, exceptions and retained objects are local to a module instance. The test suite checks isolated interpreters using Python 3.14's public API. On CPython 3.12.16 we observed crashes during simultaneous creation and destruction of interpreters, including a control that imported only `math`. Create and close interpreters sequentially on that version.
 

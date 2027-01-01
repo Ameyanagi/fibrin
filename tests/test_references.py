@@ -86,6 +86,21 @@ def test_native_copy_preserves_python_identity(core):
     assert other.value is token
 
 
+def test_lazy_reference_index_survives_argument_collection(core):
+    items = [Token() for _ in range(350)]
+    first, second = core.Cell(items[0]), core.Cell(items[-1])
+    assert core.cell_pair(first, second) == (items[0], items[-1])
+    history = core.History(items)
+    assert history.last_after(lambda: None) is items[-1]
+    ref = weakref.ref(items[-1])
+    del items, first, second
+    gc.collect()
+    assert ref() is not None
+    history.replace(None)
+    gc.collect()
+    assert ref() is None
+
+
 def test_nested_references(core):
     a, b = Token(), Token()
     ref = weakref.ref(a)

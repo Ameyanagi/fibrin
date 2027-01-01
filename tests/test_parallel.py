@@ -36,6 +36,44 @@ def test_conflicting_update_is_rejected(core):
     assert counter.increment() == 2
 
 
+def test_shared_reads_do_not_exclude_other_readers(core):
+    series = core.Series(100000, 3)
+    barrier = threading.Barrier(4, timeout=10)
+
+    def read():
+        assert series.with_reader(barrier.wait) == 100000
+        for _ in range(250):
+            assert len(series) == 100000 and series[42] == 3
+        assert series.sum() == 300000
+        with pytest.raises(IndexError, match="outside series"):
+            series[len(series)]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(read) for _ in range(4)]
+        for task in futures:
+            task.result(timeout=15)
+
+
+def test_read_callback_can_reenter_and_update_a_new_version(core):
+    def factorial(n):
+        return n * event(n - 1) if n else 1
+
+    event = core.Event(factorial)
+    assert event(6) == 720
+
+    first = object()
+    second = object()
+    history = core.History([first] * 64)
+
+    def update():
+        assert len(history) == 64
+        history.replace(second)
+        assert len(history) == 1
+
+    assert history.last_after(update) is first
+    assert history.last_after(lambda: None) is second
+
+
 def test_parallel_call_frames(core):
     """Contending receivers either commit once or report a borrow error."""
     threads = 4

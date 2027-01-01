@@ -74,6 +74,7 @@ pub struct Class {
     named: bool
     aliases: Vec<str>
     record: bool
+    shared: bool
 }
 
 @derive(std.Json)

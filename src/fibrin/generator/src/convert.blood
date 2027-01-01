@@ -40,10 +40,13 @@ fn read_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let ty = t.blood
     let children = t.children
-    if t.kind == "class" {
-        return "py.native_value<$ty>(o, $tag, false)?"
+    if t.kind == "class" || t.kind == "union" {
+        let actual = if t.kind == "union" { "py.variant_tag(o, $tag)?" } else { "$tag" }
+        if m.classes[tag.to_u64()].shared {
+            return "fibrin_snapshot_$tag(o, $actual, false)?"
+        }
+        return "py.native_value<$ty>(o, $actual, false)?"
     }
-    if t.kind == "union" { return "py.variant_value<$ty>(o, $tag)?" }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "if !o.is_instance(py.class_type($tag)?)? { fail py.type_error(\"expected $ty\") }\n"
         body.push("    let name = o.getattr(\"name\")?.as_str()?\n")
@@ -116,11 +119,6 @@ priv fn write_child(m: Module, index: u64, expr: str) -> str {
 fn write_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let children = t.children
-    if t.kind == "class" {
-        if t.traced { return "py.instance($tag, v.clone(), fibrin_links_$tag(v))?" }
-        return "py.instance($tag, v.clone())?"
-    }
-    if t.kind == "union" { return write_union(m, t) }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "let name = match v {\n"
         let cls = m.classes[tag.to_u64()]
@@ -175,7 +173,18 @@ fn emit_conversions(m: Module, mut out: str) {
         if t.write {
             let extra = if t.fallible { ", kind: str" } else { "" }
             out.push("\npriv fn fibrin_write_$i(v: ${t.blood}$extra) -> py.Object needs { py.Python } fails { py.Error } {\n")
-            out.push("    ${write_type(m, t)}\n}\n")
+            if t.kind == "class" || t.kind == "union" {
+                // Nested values and fields are borrowed. A fresh constructor
+                // or function result transfers its storage directly.
+                out.push("    fibrin_own_$i(v.clone())?\n}\n")
+                out.push("\npriv fn fibrin_own_$i(move v: ${t.blood}) -> py.Object needs { py.Python } fails { py.Error } {\n")
+                if t.kind == "union" { emit_tag(m, t, mut out) }
+                let tag = if t.kind == "union" { "tag" } else { "${t.tag}" }
+                let put = if m.classes[t.tag.to_u64()].shared { "shared_instance" } else { "instance" }
+                let links = if t.traced { ", refs" } else { "" }
+                if t.traced { out.push("    let refs = fibrin_links_${t.tag}(v)\n") }
+                out.push("    py.$put($tag, move v$links)?\n}\n")
+            } else { out.push("    ${write_type(m, t)}\n}\n") }
         }
     }
 }

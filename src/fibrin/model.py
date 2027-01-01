@@ -99,6 +99,7 @@ class Class:
     record: bool = False
     order: bool = False
     kw_only: bool = False
+    shared: bool = False
 
 
 @dataclass
@@ -604,17 +605,38 @@ class Interface:
                 {"name": f"{cls.variant}.{name}", "ty": self.mod.types[p.ty].blood}
                 for name, p in zip(cls.members, fn.args, strict=True)
             )
+        # Store fixed-size records directly. A read of an owning container
+        # or text must cost the same regardless of its size.
+        owning = {
+            "str",
+            "Vec",
+            "Map",
+            "Set",
+            "Box",
+            "std.Vec",
+            "std.Map",
+            "std.Set",
+            "std.Box",
+            "py.Error",
+            "std.bytes.Bytes",
+            "std.bigint.BigInt",
+            "std.path.OsPath",
+        }
         while True:
-            before = len(roots)
+            before = len(roots), len(owning)
             for symbol, members in structs.items():
                 for member in members:
                     ty = member.get("ty", "")
-                    names = re.findall(r"(?:\w+\.)*\w+", ty)
-                    if any(self.local(name) in roots for name in names):
+                    names = {self.local(n) for n in re.findall(r"(?:\w+\.)*\w+", ty)}
+                    if names & owning:
+                        owning.add(symbol)
+                    if names & roots:
                         fields.setdefault(symbol, {})[member["name"]] = ty
                         roots.add(symbol)
-            if len(roots) == before:
+            if (len(roots), len(owning)) == before:
                 break
+        for cls in self.mod.classes:
+            cls.shared = cls.symbol in owning
         # Private structs are traversed only when reachable from an exported
         # value. They never become native Python types or appear in stubs.
         pending = list(self.class_ids)
