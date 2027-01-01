@@ -15,26 +15,42 @@ priv fn read_numbers<T: std.Copy + std.Storable>(o: Object, zero: T, read: |u64,
     out
 }
 
-pub fn Object.as_i64s(o: Object) -> Vec<i64> needs { Python } fails { Error } {
-    read_numbers(o, 0i64) { it, mut buf => Python.read_i64s(it, mut buf) }?
+/// Collect a Python iterable with the same checks as scalar conversion.
+pub fn Object.as_numbers<T: Element>(o: Object) -> Vec<T> needs { Python } fails { Error } {
+    let storage: ArrayStorage = match Element.dtype<T>() {
+        "i1" => .I8(read_numbers<i8>(o, 0) { it, mut buf => Python.collect_i8(it, mut buf) }?),
+        "i2" => .I16(read_numbers<i16>(o, 0) { it, mut buf => Python.collect_i16(it, mut buf) }?),
+        "i4" => .I32(read_numbers<i32>(o, 0) { it, mut buf => Python.collect_i32(it, mut buf) }?),
+        "i8" => .I64(read_numbers<i64>(o, 0) { it, mut buf => Python.collect_i64(it, mut buf) }?),
+        "u1" => .U8(read_numbers<u8>(o, 0) { it, mut buf => Python.collect_u8(it, mut buf) }?),
+        "u2" => .U16(read_numbers<u16>(o, 0) { it, mut buf => Python.collect_u16(it, mut buf) }?),
+        "u4" => .U32(read_numbers<u32>(o, 0) { it, mut buf => Python.collect_u32(it, mut buf) }?),
+        "u8" => .U64(read_numbers<u64>(o, 0) { it, mut buf => Python.collect_u64(it, mut buf) }?),
+        "f4" => .F32(read_numbers<f32>(o, 0.0) { it, mut buf => Python.collect_f32(it, mut buf) }?),
+        "f8" => .F64(read_numbers<f64>(o, 0.0) { it, mut buf => Python.collect_f64(it, mut buf) }?),
+        "b1" => .Bool(read_numbers<bool>(o, false) { it, mut buf => Python.collect_bool(it, mut buf) }?),
+        "c16" => .Complex(read_numbers<Complex>(o, Complex { real: 0.0, imag: 0.0 }) { it, mut buf => Python.collect_complex(it, mut buf) }?),
+        _ => fail type_error("unsupported numeric element type"),
+    }
+    Element.unpack<T>(move storage)?
 }
 
-pub fn Object.as_u64s(o: Object) -> Vec<u64> needs { Python } fails { Error } {
-    read_numbers(o, 0u64) { it, mut buf => Python.read_u64s(it, mut buf) }?
-}
-
-pub fn Object.as_f64s(o: Object) -> Vec<f64> needs { Python } fails { Error } {
-    read_numbers(o, 0.0f64) { it, mut buf => Python.read_f64s(it, mut buf) }?
-}
-
-pub fn list_i64(values: [i64]) -> Object needs { Python } fails { Error } {
-    checked(Python.list_i64(values))?
-}
-
-pub fn list_u64(values: [u64]) -> Object needs { Python } fails { Error } {
-    checked(Python.list_u64(values))?
-}
-
-pub fn list_f64(values: [f64]) -> Object needs { Python } fails { Error } {
-    checked(Python.list_f64(values))?
+/// Build a preallocated list of Python numbers. Unlike py.bytes, this also
+/// writes each u8 as an integer.
+pub fn number_list<T: Element>(items: [T]) -> Object needs { Python } fails { Error } {
+    let token = match Element.lend<T>(items) {
+        .I8(v) => Python.list_i8(v),
+        .I16(v) => Python.list_i16(v),
+        .I32(v) => Python.list_i32(v),
+        .I64(v) => Python.list_i64(v),
+        .U8(v) => Python.list_u8(v),
+        .U16(v) => Python.list_u16(v),
+        .U32(v) => Python.list_u32(v),
+        .U64(v) => Python.list_u64(v),
+        .F32(v) => Python.list_f32(v),
+        .F64(v) => Python.list_f64(v),
+        .Bool(v) => Python.list_bool(v),
+        .Complex(v) => Python.list_complex(v),
+    }
+    checked(token)?
 }

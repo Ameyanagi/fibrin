@@ -19,13 +19,6 @@ int32_t fb_is_none(FbRef ref) {
     PyObject *o = fb_lookup(ref);
     return o ? o == Py_None : -1;
 }
-int32_t fb_as_bool(FbRef ref) {
-    PyObject *o = fb_lookup(ref);
-    if (!o) return -1;
-    if (PyBool_Check(o)) return o == Py_True;
-    PyErr_SetString(PyExc_TypeError, "expected bool");
-    return -1;
-}
 int64_t fb_text(FbRef ref, uint8_t *out, size_t capacity) {
     PyObject *o = fb_lookup(ref);
     if (!o) return -1;

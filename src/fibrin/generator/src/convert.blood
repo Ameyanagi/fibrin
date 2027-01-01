@@ -39,7 +39,8 @@ priv fn read_child(m: Module, index: u64, expr: str) -> str {
 priv fn numeric_items(m: Module, t: Type) -> str {
     if t.kind != "Vec" { return "" }
     let kind = m.types[t.children[0]].kind
-    if kind == "i64" || kind == "u64" || kind == "f64" { kind.clone() } else { "" }
+    let numeric: Vec<str> = ["i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "py.Complex"]
+    if numeric.contains(kind) { kind.clone() } else { "" }
 }
 
 fn read_type(m: Module, t: Type) -> str {
@@ -48,7 +49,7 @@ fn read_type(m: Module, t: Type) -> str {
     let children = t.children
     if t.kind == "py.Array" { return "o.as_array<${m.types[children[0]].blood}>()?" }
     let numeric = numeric_items(m, t)
-    if !numeric.is_empty() { return "o.as_${numeric}s()?" }
+    if !numeric.is_empty() { return "o.as_numbers<$numeric>()?" }
     if t.kind == "class" || t.kind == "union" {
         let actual = if t.kind == "union" { "py.variant_tag(o, $tag)?" } else { "$tag" }
         if m.classes[tag.to_u64()].shared {
@@ -130,7 +131,7 @@ fn write_type(m: Module, t: Type) -> str {
     let children = t.children
     if t.kind == "py.Array" { return "v.numpy()?" }
     let numeric = numeric_items(m, t)
-    if !numeric.is_empty() { return "py.list_$numeric(v)?" }
+    if !numeric.is_empty() { return "py.number_list<$numeric>(v)?" }
     if t.kind == "enum" || t.kind == "int_enum" {
         let body = "let name = match v {\n"
         let cls = m.classes[tag.to_u64()]

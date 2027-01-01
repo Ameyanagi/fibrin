@@ -97,7 +97,7 @@ pub fn Object.coerce_array<T: Element>(o: Object) -> Array<T> needs { Python } f
 pub fn Array.numpy<T: Element>(a: Array<T>) -> Object needs { Python } fails { Error } {
     if array_size(a.shape)? != a.len() { fail value_error("array shape does not match value count") }
     let numpy = import_module("numpy")?
-    let data = numpy.method("empty", [list_u64(a.shape)?, string(Element.dtype<T>())?])?
+    let data = numpy.method("empty", [number_list<u64>(a.shape)?, string(Element.dtype<T>())?])?
     let b = data.buffer_mut()?
     let written = try b.copy_from<T>(a.values)
     b.release()?

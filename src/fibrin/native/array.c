@@ -210,10 +210,6 @@ static int transfer(FbRef ref, bool one, const int64_t *indices, size_t rank, co
     return status;
 }
 
-typedef struct {
-    double real, imag;
-} Complex;
-
 #define FB_ARRAY(name, type, dtype)                                                                \
     int32_t fb_array_read_##name(FbRef ref, bool one, const int64_t *indices, size_t rank,         \
                                  type *out, size_t count) {                                        \
@@ -235,4 +231,4 @@ FB_ARRAY(u64, uint64_t, "u8")
 FB_ARRAY(f32, float, "f4")
 FB_ARRAY(f64, double, "f8")
 FB_ARRAY(bool, bool, "b1")
-FB_ARRAY(complex, Complex, "c16")
+FB_ARRAY(complex, FbComplex, "c16")

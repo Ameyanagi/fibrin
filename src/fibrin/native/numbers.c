@@ -34,6 +34,81 @@ static int read_f64(PyObject *o, double *out) {
     return *out == -1.0 && PyErr_Occurred() ? -1 : 0;
 }
 
+static int read_bool(PyObject *o, bool *out) {
+    if (!PyBool_Check(o)) {
+        PyErr_SetString(PyExc_TypeError, "expected bool");
+        return -1;
+    }
+    *out = o == Py_True;
+    return 0;
+}
+
+int32_t fb_as_bool(FbRef ref) {
+    PyObject *o = fb_lookup(ref);
+    bool value;
+    return o && read_bool(o, &value) == 0 ? (int32_t)value : -1;
+}
+
+static int read_complex(PyObject *o, FbComplex *out) {
+    if (PyUnicode_Check(o)) {
+        PyErr_SetString(PyExc_TypeError, "expected a complex number");
+        return -1;
+    }
+    /* Convert once. Reading both parts of a user-defined __complex__
+     * separately could call it twice and mix different values. */
+    PyObject *value = PyComplex_CheckExact(o)
+                          ? Py_NewRef(o)
+                          : PyObject_CallFunctionObjArgs((PyObject *)&PyComplex_Type, o, NULL);
+    if (!value) return -1;
+    out->real = PyComplex_RealAsDouble(value);
+    out->imag = PyComplex_ImagAsDouble(value);
+    Py_DECREF(value);
+    return PyErr_Occurred() ? -1 : 0;
+}
+
+int32_t fb_as_complex(FbRef ref, FbComplex *out) {
+    PyObject *o = fb_lookup(ref);
+    return o ? read_complex(o, out) : -1;
+}
+
+FbRef fb_complex(double real, double imag) {
+    return fb_keep(PyComplex_FromDoubles(real, imag));
+}
+
+static PyObject *make_complex(FbComplex value) {
+    return PyComplex_FromDoubles(value.real, value.imag);
+}
+
+#define FB_NARROW(name, type, wide, reader, fits)                                                  \
+    static int read_##name(PyObject *o, type *out) {                                               \
+        wide v;                                                                                    \
+        if (reader(o, &v) < 0) return -1;                                                          \
+        if (!(fits)) {                                                                             \
+            PyErr_SetString(PyExc_OverflowError, "integer outside " #name " range");               \
+            return -1;                                                                             \
+        }                                                                                          \
+        *out = (type)v;                                                                            \
+        return 0;                                                                                  \
+    }
+
+FB_NARROW(i8, int8_t, int64_t, read_i64, v >= INT8_MIN && v <= INT8_MAX)
+FB_NARROW(i16, int16_t, int64_t, read_i64, v >= INT16_MIN && v <= INT16_MAX)
+FB_NARROW(i32, int32_t, int64_t, read_i64, v >= INT32_MIN && v <= INT32_MAX)
+FB_NARROW(u8, uint8_t, uint64_t, read_u64, v <= UINT8_MAX)
+FB_NARROW(u16, uint16_t, uint64_t, read_u64, v <= UINT16_MAX)
+FB_NARROW(u32, uint32_t, uint64_t, read_u64, v <= UINT32_MAX)
+
+static int read_f32(PyObject *o, float *out) {
+    double v;
+    if (read_f64(o, &v) < 0) return -1;
+    if (isfinite(v) && fabs(v) > FLT_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "float outside f32 range");
+        return -1;
+    }
+    *out = (float)v;
+    return 0;
+}
+
 /* Convert scalars before passing any pointers into a service-free kernel.
  * User-defined __index__ and __float__ can safely reenter Python here. */
 int fb_number(size_t arg, const char *dtype, FbNumber *out) {
@@ -55,12 +130,7 @@ int fb_number(size_t arg, const char *dtype, FbNumber *out) {
         if (bits == 64 || out->u < (UINT64_C(1) << bits)) return 0;
         break;
     case 'b':
-        if (!PyBool_Check(o)) {
-            PyErr_SetString(PyExc_TypeError, "expected bool");
-            return -1;
-        }
-        out->b = o == Py_True;
-        return 0;
+        return read_bool(o, &out->b);
     case 'f':
         if (read_f64(o, &out->f) < 0) return -1;
         if (bits == 64 || !isfinite(out->f) || fabs(out->f) <= FLT_MAX) return 0;
@@ -84,17 +154,23 @@ uint64_t fb_numeric_capacity(FbRef ref) {
     return n > 2097152 ? 2097152 : (uint64_t)n;
 }
 
-/* Consume at most one chunk and release each input before advancing.
- * Neither side of this loop allocates an entry per element in FbFrame. */
-#define FB_NUMBERS(name, type, make)                                                               \
+#define FB_SCALAR(name, type, make)                                                                \
     FbRef fb_##name(type x) {                                                                      \
         return fb_keep(make(x));                                                                   \
     }                                                                                              \
     int32_t fb_as_##name(FbRef ref, type *out) {                                                   \
         PyObject *o = fb_lookup(ref);                                                              \
         return o ? read_##name(o, out) : -1;                                                       \
-    }                                                                                              \
-    int64_t fb_read_##name##s(FbRef ref, type *out, size_t count) {                                \
+    }
+
+FB_SCALAR(i64, int64_t, PyLong_FromLongLong)
+FB_SCALAR(u64, uint64_t, PyLong_FromUnsignedLongLong)
+FB_SCALAR(f64, double, PyFloat_FromDouble)
+
+/* Consume at most one chunk and release each input before advancing.
+ * Neither side of this loop allocates an entry per element in FbFrame. */
+#define FB_NUMBERS(name, type, make)                                                               \
+    int64_t fb_read_##name(FbRef ref, type *out, size_t count) {                                   \
         PyObject *it = fb_lookup(ref);                                                             \
         if (!it) return -1;                                                                        \
         if (!PyIter_Check(it)) {                                                                   \
@@ -127,6 +203,15 @@ uint64_t fb_numeric_capacity(FbRef ref) {
         return fb_keep(list);                                                                      \
     }
 
+FB_NUMBERS(i8, int8_t, PyLong_FromLong)
+FB_NUMBERS(i16, int16_t, PyLong_FromLong)
+FB_NUMBERS(i32, int32_t, PyLong_FromLong)
 FB_NUMBERS(i64, int64_t, PyLong_FromLongLong)
+FB_NUMBERS(u8, uint8_t, PyLong_FromUnsignedLong)
+FB_NUMBERS(u16, uint16_t, PyLong_FromUnsignedLong)
+FB_NUMBERS(u32, uint32_t, PyLong_FromUnsignedLong)
 FB_NUMBERS(u64, uint64_t, PyLong_FromUnsignedLongLong)
+FB_NUMBERS(f32, float, PyFloat_FromDouble)
 FB_NUMBERS(f64, double, PyFloat_FromDouble)
+FB_NUMBERS(bool, bool, PyBool_FromLong)
+FB_NUMBERS(complex, FbComplex, make_complex)

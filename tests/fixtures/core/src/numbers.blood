@@ -3,3 +3,15 @@ namespace fibrin_probe
 pub fn signed_numbers(move items: Vec<i64>) -> Vec<i64> { items }
 pub fn unsigned_numbers(move items: Vec<u64>) -> Vec<u64> { items }
 pub fn real_numbers(move items: Vec<f64>) -> Vec<f64> { items }
+pub fn signed8(move items: Vec<i8>) -> Vec<i8> { items }
+pub fn signed16(move items: Vec<i16>) -> Vec<i16> { items }
+pub fn signed32(move items: Vec<i32>) -> Vec<i32> { items }
+pub fn unsigned16(move items: Vec<u16>) -> Vec<u16> { items }
+pub fn unsigned32(move items: Vec<u32>) -> Vec<u32> { items }
+pub fn float32(move items: Vec<f32>) -> Vec<f32> { items }
+pub fn bools(move items: Vec<bool>) -> Vec<bool> { items }
+pub fn complexes(move items: Vec<py.Complex>) -> Vec<py.Complex> { items }
+
+pub fn unsigned8(items: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    py.number_list<u8>(items.as_numbers<u8>()?)?
+}

@@ -40,13 +40,13 @@ pub fn path(value: std.path.OsPath) -> Object needs { Python } fails { Error } {
 pub struct Complex { real: f64, imag: f64 }
 
 pub fn Object.as_complex(o: Object) -> Complex needs { Python } fails { Error } {
-    if o.is_instance(builtin("str")?)? { fail type_error("expected a complex number") }
-    let z = builtin("complex")?.call([o])?
-    Complex { real: z.getattr("real")?.as_f64()?, imag: z.getattr("imag")?.as_f64()? }
+    let z = Complex { real: 0.0, imag: 0.0 }
+    check(Python.read_complex(o.id, mut z))?
+    z
 }
 
 pub fn complex(value: Complex) -> Object needs { Python } fails { Error } {
-    builtin("complex")?.call([float(value.real)?, float(value.imag)?])?
+    checked(Python.complex_ref(value.real, value.imag))?
 }
 
 /// A Python slice can omit any endpoint or use a negative step.

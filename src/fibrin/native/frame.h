@@ -37,6 +37,9 @@ static inline PyObject *fb_buffer_owner(PyObject *o) {
 
 typedef uint64_t FbRef;
 typedef struct {
+    double real, imag;
+} FbComplex;
+typedef struct {
     void *data;
     size_t count, bytes;
     bool writable;

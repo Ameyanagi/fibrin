@@ -15,12 +15,16 @@ pub fn square_root(x: f64) -> f64 needs { py.Python } fails { py.Error } {
 | Load a builtin or module | `py.builtin("sorted")?`, `py.import_module("pathlib")?` |
 | Construct values | `py.none()?`, `py.int(42)?`, `py.string("key")?`, `py.dict()?` |
 | Construct a list or tuple | `py.list([a, b])?`, `py.tuple([a, b])?` |
+| Convert a numeric iterable to a vector | `obj.as_numbers<i32>()?` |
+| Build a list of numbers | `py.number_list<f64>(values)?` |
 | Read an attribute or item | `obj.getattr("name")?`, `obj.get(key)?`, `obj.at(-1)?` |
 | Change or remove a value | `obj.setattr("name", v)?`, `obj.set(k, v)?`, `obj.delete(k)?` |
 | Invoke a callable | `f.call([arg])?`, `f.call_kw([arg], kwargs)?` |
 | Invoke a method | `obj.method("read", [])?`, `obj.method_kw("open", [], kwargs)?` |
 | Compare by identity or equality | `obj.is_same(other)?`, `obj.equals(other)?` |
 | Convert a value | `obj.as_str()?`, `obj.as_i64()?`, `obj.as_f64()?`, `obj.as_bytes()?` |
+
+Use `as_numbers<T>` for an iterable of Python values and `as_array<T>` for a typed buffer with shape information. Both support signed and unsigned integers, floats, `bool` and `py.Complex`. A `Vec<u8>` in a public signature maps to Python `bytes`. To work with a list of small integers instead, use `as_numbers<u8>` and `number_list<u8>` explicitly.
 
 ## Keep a long loop small
 
