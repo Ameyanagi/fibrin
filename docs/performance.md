@@ -4,7 +4,7 @@
 
 | Input or operation | Starting point | What it costs |
 | --- | --- | --- |
-| A Python iterable of numbers | `Vec<i64>` or another numeric vector | Fibrin reads up to 128 items at a time into owned storage. Numeric list results use a preallocated Python list. |
+| A Python iterable of numbers | `Vec<i64>` or another numeric vector | Fibrin reads up to 128 items at a time into owned storage. It can index built-in tuples and, on GIL-only builds, built-in lists directly. Numeric list results use a preallocated Python list. |
 | A strided matrix or a computation that returns an array | `py.Array<f64>` | A C-order copy normalizes the strides and byte order. Returning a NumPy array creates independent storage. |
 | A contiguous numeric vector with a scalar result or in-place update | `@py(borrow, nogil)` and `[f64]` or `mut [f64]` | A buffer export pins the original allocation during the call. The caller must synchronize access. |
 | An occasional change to a strided buffer | `py.Buffer` | Reads and writes individual elements without copying the whole array. |
@@ -38,26 +38,26 @@ Each timing is the median of seven samples with an adaptive iteration count. The
 
 Measured on Linux x86-64, AMD Ryzen 9 7940HS, CPython 3.14.4, Blood 0.0.28, Clang 21.1.8 and NumPy 2.6.0. Both builds used the CPython 3.11 stable ABI. Values are medians of three runs per build on the same host. These are workload-specific observations. Use the runner on your own data path before choosing a representation.
 
-| Operation | Baseline `65b20e7` | Optimized `bcb274e` |
+| Operation | Baseline `65b20e7` | Optimized `9379f92` |
 | --- | ---: | ---: |
-| One integer, positional | 83.8 ns | 74.7 ns |
-| One integer, keyword | 120.8 ns | 92.1 ns |
-| Call a bound Python callback | 116.8 ns | 95.6 ns |
-| Look up and call a Python method | 165 ns | 132 ns |
-| Convert 20,000 Python integers and return the count | 456 µs | 117 µs |
-| Convert, clone and return 20,000 integers | 867 µs | 295 µs |
-| Index a class holding two million integers | 750 µs | 115 ns |
-| Pass that instance as an immutable parameter and read its length | 729 µs | 106 ns |
-| Read the last of one million stored Python handles | 39.1 ms | 118 ns |
+| One integer, positional | 84.3 ns | 76.5 ns |
+| One integer, keyword | 119.6 ns | 95.9 ns |
+| Call a bound Python callback | 117.4 ns | 101.4 ns |
+| Look up and call a Python method | 164.7 ns | 137.3 ns |
+| Convert 20,000 Python integers and return the count | 443 µs | 91.3 µs |
+| Convert, clone and return 20,000 integers | 863 µs | 271 µs |
+| Index a class holding two million integers | 745 µs | 120 ns |
+| Pass that instance as an immutable parameter and read its length | 743 µs | 107 ns |
+| Read the last of one million stored Python handles | 39.4 ms | 127 ns |
 
 The large read improvements come from removing work proportional to the entire container. A read shares immutable storage and can look up the retained Python handle directly. Building a new instance or changing a large value still requires work proportional to its contents.
 
 | Additional peak resident memory | Baseline | Optimized |
 | --- | ---: | ---: |
-| Count `range(2_000_000)` | 115.6 MiB | 15.2 MiB |
+| Count `range(2_000_000)` | 115.4 MiB | 15.2 MiB |
 | Round-trip 450,000 dates | 226.5 MiB | 23.5 MiB |
 | Count one million repeated Python objects | 15.6 MiB | 15.8 MiB |
-| Count one million repeated `(int, object)` pairs | 191.6 MiB | 23.0 MiB |
-| Store one million references and read the last one | 146.6 MiB | 38.7 MiB |
+| Count one million repeated `(int, object)` pairs | 191.5 MiB | 23.0 MiB |
+| Store one million references and read the last one | 146.7 MiB | 38.7 MiB |
 
-For one million contiguous `float64` elements, returning a scaled copy took 1.04 ms with 15.4 MiB peak growth. Scaling the original buffer in place took 98 µs with 0.1 MiB peak growth. The latter changes the input, so it is appropriate only when the caller can allow mutation.
+For one million contiguous `float64` elements, returning a scaled copy took 1.13 ms with 15.5 MiB peak growth. Scaling the original buffer in place took 98 µs with 0.1 MiB peak growth. The latter changes the input, so it is appropriate only when the caller can allow mutation.
