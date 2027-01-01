@@ -46,6 +46,21 @@ def test_scope_invalidation_and_capture(core):
         assert exc.value is original
 
 
+def test_argument_scope_and_return_ownership(core):
+    class Item:
+        pass
+
+    # Cross the inline slot limit and rewind both input and temporary slots.
+    value = core.scoped_input(Item())
+    ref = weakref.ref(value)
+    assert core.echo(value) is core.scoped_input(value) is value
+    with pytest.raises(ReferenceError, match="expired scope"):
+        core.scoped_input(value, stale=True)
+    del value
+    gc.collect()
+    assert ref() is None
+
+
 def test_escaping_values_stay_pinned(core):
     items = [object() for _ in range(10000)]
     assert core.pinned_group(iter(items)) == items

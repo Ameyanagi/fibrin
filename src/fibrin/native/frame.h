@@ -118,9 +118,9 @@ typedef struct {
     uintptr_t stack;
 } FbStack;
 
-/* A frame borrows the module, receiver, bound arguments and optional class.
- * All new references are owned by its local table. Even a Blood trap returns
- * to fb_finish, which releases the table after saving the result/exception. */
+/* The caller holds the module, receiver and bound arguments until return.
+ * A prefix of the local table borrows these objects. The frame owns every
+ * later slot, including when a Blood trap returns directly to fb_finish. */
 #define FB_INLINE_ROOTS 4
 typedef struct FbFrame {
     struct FbFrame *parent;
@@ -131,7 +131,7 @@ typedef struct FbFrame {
     PyObject *const *args;
     size_t nargs;
     FbRef base;
-    size_t used, capacity;
+    size_t used, capacity, nborrowed;
     FbLocal *objects;
     FbPins *pins;
     FbStack previous;

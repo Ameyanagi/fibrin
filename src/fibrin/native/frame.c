@@ -190,11 +190,9 @@ int fb_begin(FbFrame *f, PyObject *module, FbState *state) {
     return 0;
 }
 
-FbRef fb_keep(PyObject *o) {
-    if (!o) return 0;
+static FbRef store_local(PyObject *o) {
     FbFrame *f = fb_frame;
     if (!f || f->capacity > PY_SSIZE_T_MAX / 2 / sizeof(FbLocal)) {
-        Py_DECREF(o);
         PyErr_SetString(PyExc_RuntimeError, "Fibrin call frame exhausted");
         return 0;
     }
@@ -202,7 +200,6 @@ FbRef fb_keep(PyObject *o) {
         size_t capacity = f->capacity * 2;
         FbLocal *items = PyMem_Malloc(capacity * sizeof(*items));
         if (!items) {
-            Py_DECREF(o);
             PyErr_NoMemory();
             return 0;
         }
@@ -212,11 +209,25 @@ FbRef fb_keep(PyObject *o) {
         f->objects = items;
     }
     FbRef token = fresh_token();
-    if (!token) {
-        Py_DECREF(o);
-        return 0;
-    }
+    if (!token) return 0;
     f->objects[f->used++] = (FbLocal){token, o};
+    return token;
+}
+
+FbRef fb_keep(PyObject *o) {
+    if (!o) return 0;
+    FbRef token = store_local(o);
+    if (!token) Py_DECREF(o);
+    return token;
+}
+
+/* A contiguous borrowed prefix avoids a tag or extra word per local.
+ * Once conversion has produced owned temporaries, use ordinary slots. */
+static FbRef borrow_input(PyObject *o) {
+    FbFrame *f = fb_frame;
+    if (f->used != f->nborrowed) return fb_keep(Py_NewRef(o));
+    FbRef token = store_local(o);
+    if (token) f->nborrowed++;
     return token;
 }
 
@@ -276,8 +287,9 @@ int32_t fb_rewind(FbRef mark) {
         }
         count = i + 1;
     }
-    while (f->used > count)
+    while (f->used > count && f->used > f->nborrowed)
         Py_DECREF(f->objects[--f->used].value);
+    if (count < f->nborrowed) f->used = f->nborrowed = count;
     return 0;
 }
 
@@ -319,7 +331,7 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
     if (!PyErr_Occurred()) fb_trap();
     PyObject *value = NULL;
     if (!PyErr_Occurred()) {
-        if (result && f->used && f->objects[f->used - 1].token == result)
+        if (result && f->used > f->nborrowed && f->objects[f->used - 1].token == result)
             value = f->objects[--f->used].value;
         else if (result)
             value = Py_XNewRef(fb_lookup(result));
@@ -341,7 +353,7 @@ PyObject *fb_finish(FbFrame *f, FbRef result) {
     for (size_t i = 0; i < f->nroots; i++)
         Py_DECREF(f->roots[i]);
     Py_XDECREF(f->borrowed_links);
-    while (f->used)
+    while (f->used > f->nborrowed)
         Py_DECREF(f->objects[--f->used].value);
     if (f->objects != f->small) PyMem_Free(f->objects);
     if (f->pins) release_pins(f->pins);
@@ -422,17 +434,17 @@ FbRef fb_arg(uint64_t i) {
         PyErr_SetString(PyExc_SystemError, "missing bound argument");
         return 0;
     }
-    return fb_keep(Py_NewRef(fb_frame->args[i]));
+    return borrow_input(fb_frame->args[i]);
 }
 FbRef fb_receiver(void) {
     if (!fb_frame->receiver) {
         PyErr_SetString(PyExc_SystemError, "missing method receiver");
         return 0;
     }
-    return fb_keep(Py_NewRef(fb_frame->receiver));
+    return borrow_input(fb_frame->receiver);
 }
 FbRef fb_module(void) {
-    return fb_keep(Py_NewRef(fb_frame->module));
+    return borrow_input(fb_frame->module);
 }
 int32_t fb_check_signals(void) {
     return PyErr_CheckSignals();

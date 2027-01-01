@@ -20,6 +20,17 @@ pub fn stale_after_reuse() -> py.Object needs { py.Python } fails { py.Error } {
     expired
 }
 
+pub fn scoped_input(_value: py.Object, stale: bool = false) -> py.Object needs { py.Python } fails { py.Error } {
+    let mark = py.checkpoint()
+    let first = py.arg(0)?
+    for _ in 0..32 { let _ = py.arg(0)? }
+    let _ = py.string("temporary")?
+    let _ = py.arg(0)?
+    mark.release()?
+    let fresh = py.arg(0)?
+    if stale { first } else { fresh }
+}
+
 pub fn expired_mark() needs { py.Python } fails { py.Error } {
     let first = py.checkpoint()
     let _ = py.int(1)?
