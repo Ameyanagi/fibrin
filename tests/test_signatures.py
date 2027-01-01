@@ -145,6 +145,7 @@ def record(doc=""):
         (function("f", "(mut x: str)"), "mut"),
         (function("f", "(x: Result<i32, str>)"), "return type"),
         (function("f", "() -> py.Buffer"), "input view"),
+        (function("f", "(data: py.Array<str>)"), "array element type"),
         (function("f", "() fails { E, py.Error }"), "propagate py.Error"),
         (function("f", "() fails { E, F }", "@py(show_error)"), "std.Show"),
         (function("f", "()", "@py(show_error)"), "std.Show"),

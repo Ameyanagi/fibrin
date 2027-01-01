@@ -23,6 +23,11 @@ classifiers = [
 fibrin = "fibrin.cli:main"
 
 [project.optional-dependencies]
+numpy = ["numpy>=1.26"]
+science = [
+    "numpy>=1.26", "scipy>=1.12", "pandas>=2.2", "polars>=1", "pyarrow>=16",
+    "pillow>=10", "xarray>=2024.1", "scikit-learn>=1.4",
+]
 linux = ["auditwheel>=6.8; sys_platform == 'linux'", "patchelf>=0.17.2.1; sys_platform == 'linux'"]
 release = [
     "auditwheel>=6.8; sys_platform == 'linux'",

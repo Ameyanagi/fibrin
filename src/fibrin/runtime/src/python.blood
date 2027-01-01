@@ -64,6 +64,31 @@ pub extern service Python {
     fn instance(tag: u64, box_id: u64, refs: [u64]) -> u64 = "fb_instance"
     fn type_ref(tag: u64) -> u64 = "fb_type"
     fn variant_tag(o: u64, parent: u64) -> i64 = "fb_variant_tag"
+    fn array_size(view: u64, dtype: [u8]) -> i64 = "fb_array_size"
+    fn array_read_i8(view: u64, one: bool, indices: [i64], mut out: [i8]) -> i32 = "fb_array_read_i8"
+    fn array_write_i8(view: u64, one: bool, indices: [i64], data: [i8]) -> i32 = "fb_array_write_i8"
+    fn array_read_i16(view: u64, one: bool, indices: [i64], mut out: [i16]) -> i32 = "fb_array_read_i16"
+    fn array_write_i16(view: u64, one: bool, indices: [i64], data: [i16]) -> i32 = "fb_array_write_i16"
+    fn array_read_i32(view: u64, one: bool, indices: [i64], mut out: [i32]) -> i32 = "fb_array_read_i32"
+    fn array_write_i32(view: u64, one: bool, indices: [i64], data: [i32]) -> i32 = "fb_array_write_i32"
+    fn array_read_i64(view: u64, one: bool, indices: [i64], mut out: [i64]) -> i32 = "fb_array_read_i64"
+    fn array_write_i64(view: u64, one: bool, indices: [i64], data: [i64]) -> i32 = "fb_array_write_i64"
+    fn array_read_u8(view: u64, one: bool, indices: [i64], mut out: [u8]) -> i32 = "fb_array_read_u8"
+    fn array_write_u8(view: u64, one: bool, indices: [i64], data: [u8]) -> i32 = "fb_array_write_u8"
+    fn array_read_u16(view: u64, one: bool, indices: [i64], mut out: [u16]) -> i32 = "fb_array_read_u16"
+    fn array_write_u16(view: u64, one: bool, indices: [i64], data: [u16]) -> i32 = "fb_array_write_u16"
+    fn array_read_u32(view: u64, one: bool, indices: [i64], mut out: [u32]) -> i32 = "fb_array_read_u32"
+    fn array_write_u32(view: u64, one: bool, indices: [i64], data: [u32]) -> i32 = "fb_array_write_u32"
+    fn array_read_u64(view: u64, one: bool, indices: [i64], mut out: [u64]) -> i32 = "fb_array_read_u64"
+    fn array_write_u64(view: u64, one: bool, indices: [i64], data: [u64]) -> i32 = "fb_array_write_u64"
+    fn array_read_f32(view: u64, one: bool, indices: [i64], mut out: [f32]) -> i32 = "fb_array_read_f32"
+    fn array_write_f32(view: u64, one: bool, indices: [i64], data: [f32]) -> i32 = "fb_array_write_f32"
+    fn array_read_f64(view: u64, one: bool, indices: [i64], mut out: [f64]) -> i32 = "fb_array_read_f64"
+    fn array_write_f64(view: u64, one: bool, indices: [i64], data: [f64]) -> i32 = "fb_array_write_f64"
+    fn array_read_bool(view: u64, one: bool, indices: [i64], mut out: [bool]) -> i32 = "fb_array_read_bool"
+    fn array_write_bool(view: u64, one: bool, indices: [i64], data: [bool]) -> i32 = "fb_array_write_bool"
+    fn array_read_complex(view: u64, one: bool, indices: [i64], mut out: [Complex]) -> i32 = "fb_array_read_complex"
+    fn array_write_complex(view: u64, one: bool, indices: [i64], data: [Complex]) -> i32 = "fb_array_write_complex"
     fn buffer_ref(o: u64, writable: bool) -> u64 = "fb_buffer"
     fn buffer_release(o: u64) -> i32 = "fb_buffer_release"
     fn buffer_info(o: u64, field: u64, dim: u64) -> i64 = "fb_buffer_info"
@@ -184,7 +209,10 @@ pub fn Object.as_str(o: Object) -> str needs { Python } fails { Error } {
 
 pub fn Object.as_bytes(o: Object) -> Vec<u8> needs { Python } fails { Error } {
     let mark = checkpoint()
-    let out = o.buffer()?.to_bytes()?
+    let view = o.buffer()?
+    let copied = try view.to_bytes()
+    view.release()?
+    let out = copied?
     mark.release()?
     out
 }

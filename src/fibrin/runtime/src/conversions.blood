@@ -36,6 +36,7 @@ pub fn path(value: std.path.OsPath) -> Object needs { Python } fails { Error } {
 
 /// A Python complex value with double-precision components.
 @derive(Copy)
+@repr(C)
 pub struct Complex { real: f64, imag: f64 }
 
 pub fn Object.as_complex(o: Object) -> Complex needs { Python } fails { Error } {

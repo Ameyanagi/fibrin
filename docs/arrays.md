@@ -1,0 +1,83 @@
+# Numeric arrays and scientific Python
+
+Choose the interface by who owns the data.
+
+| Use case | Blood type | Behavior |
+| --- | --- | --- |
+| Read an array, keep the values or work without the GIL | `py.Array<T>` | Own a C-order snapshot of the input and its shape |
+| Inspect a layout or update a particular element in place | `py.Buffer` | Keep the export alive for the call. Use `get_at` or `set_at` with one signed index per axis |
+| Accept lists or third-party array protocols, allowing conversion | `py.Object` | Call `o.coerce_array<T>()?` to ask NumPy for the requested dtype |
+
+Input conversion needs only a PEP 3118 buffer. It works with `array.array`, `memoryview` and NumPy without NumPy headers or a NumPy build-time dependency. Returning an array or calling `coerce_array` needs NumPy at runtime. Declare `dependencies = ["numpy>=1.26"]` in your project's `[project]` table when you use those APIs.
+
+## Owned values
+
+```rust
+/// @py(nogil)
+pub fn total(a: py.Array<f64>) -> f64 {
+    let result = 0.0f64
+    for x in a.values { result += x }
+    result
+}
+
+/// @py(nogil)
+pub fn scaled(move a: py.Array<f64>, by: f64) -> py.Array<f64> {
+    for i in 0..a.len() { a.values[i] *= by }
+    a
+}
+```
+
+```python
+from array import array
+import numpy as np
+
+assert total(array("d", [1, 2, 3])) == 6
+a = np.arange(12, dtype=">f8").reshape(3, 4)[:, ::-1]
+np.testing.assert_array_equal(scaled(a, 2), a * 2)
+```
+
+The element type must match the buffer's format and width. Wrong dtypes raise `TypeError`. Fibrin handles byte order, unaligned data, transposes, reversed axes, broadcast strides and zero-length dimensions. A scalar has `shape == []` and one value. NumPy results have native byte order, C layout and independent storage.
+
+| Blood element | NumPy dtype |
+| --- | --- |
+| `i8`, `i16`, `i32`, `i64` | `int8`, `int16`, `int32`, `int64` |
+| `u8`, `u16`, `u32`, `u64` | `uint8`, `uint16`, `uint32`, `uint64` |
+| `f32`, `f64` | `float32`, `float64` |
+| `bool` | `bool` |
+| `py.Complex` | `complex128` |
+
+`a.len()` counts elements and `a.ndim()` counts axes. Use `a.values` for a flat loop, `a.get([row, col])?` and `a.set([row, col], value)?` for checked indexing. Negative indices count from the end of each axis. Use `py.Array.new(move shape, move values)?` to construct a result. Fibrin also validates the product of the dimensions before it allocates the Python result.
+
+## Working with existing storage
+
+```rust
+pub fn replace_last(a: py.Buffer, value: f64) -> f64 needs { py.Python } fails { py.Error } {
+    let old = a.get_at<f64>([-1])?
+    a.set_at([-1], value)?
+    old
+}
+```
+
+These operations access the original data. `a.copy_from<f64>(values)?` writes exactly one value per logical element in C order. Repeated addresses in a strided destination receive writes in that order. Use `a.to_array<f64>()?` to copy a view, `o.as_array<f64>()?` to copy an object supporting the buffer protocol or `a.numpy()?` to convert an owned array to an object for a Python callback. See [export lifetime and writable access](types.md#buffer-access).
+
+## Python libraries
+
+```rust
+pub fn as_doubles(data: py.Object) -> py.Array<f64> needs { py.Python } fails { py.Error } {
+    data.coerce_array<f64>()?
+}
+```
+
+This calls `numpy.asarray(data, "f8")` before taking the snapshot. A conversion can allocate memory, change precision or propagate a Python exception. For data with missing values or device storage, choose a representation explicitly on the Python side.
+
+| Library | Example input |
+| --- | --- |
+| pandas | `total(frame.to_numpy(dtype="float64", copy=False))` or `as_doubles(frame["value"])` |
+| Polars | `as_doubles(series)` |
+| PyArrow | `total(column.to_numpy(zero_copy_only=True))` for a compatible non-null double column |
+| SciPy | `total(csr_matrix.data)` sums the stored double values without densifying the matrix |
+| xarray | `as_doubles(data_array)` converts the values, leaving named coordinates in Python |
+| Pillow | `np.asarray(image)` for pixel data, usually `py.Array<u8>` |
+| PyTorch | `tensor.detach().cpu().numpy()` for a compatible CPU view. Moving to CPU may copy |
+
+The [array extension](../tests/fixtures/arrays/src/arrays.blood) and [package integration tests](../tests/test_science.py) exercise these paths, including callbacks into SciPy, scikit-learn and PyTorch. Run `python -m pip install -e '.[test,science]'` and `python -m pytest tests/test_arrays.py tests/test_science.py`. The PyTorch test runs when `torch` is installed in that environment.

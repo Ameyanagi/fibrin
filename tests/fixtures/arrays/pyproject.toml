@@ -1,0 +1,10 @@
+[build-system]
+requires = ["fibrin @ git+https://github.com/Ameyanagi/fibrin.git@main"]
+build-backend = "fibrin.backend"
+
+[project]
+name = "fibrin-arrays"
+version = "0.1.0"
+description = "Typed array bindings"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]

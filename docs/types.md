@@ -40,6 +40,7 @@ assert visit.path == Path("notes.txt")
 | `str` | `str` | UTF-8 including embedded zeroes. Unpaired surrogates raise `UnicodeEncodeError` |
 | `Vec<u8>`, `[u8]` and `std.bytes.Bytes` | `bytes` | Copy byte data. Use `py.Buffer` to access an exporter's storage |
 | `py.Buffer` | Buffer provider | Input only. The export stays pinned for the current call |
+| `py.Array<T>` | `numpy.ndarray` | Copy a typed buffer into owned storage. See [numeric arrays](arrays.md) |
 | `std.Uuid` | `uuid.UUID` | Both directions use the canonical UUID text internally |
 | `std.path.OsPath` | `pathlib.Path` | Also accepts `str`, `bytes` and `os.PathLike` arguments |
 | `py.Slice` | `slice` | `start`, `stop` and `step` are `Option<i64>`. Use `s.indices(length)?` to resolve them |

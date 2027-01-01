@@ -1,0 +1,106 @@
+namespace py
+
+/// Owned, row-major numeric data. A zero-dimensional array has one value
+/// and an empty shape. This value has no dependency on a live Python view.
+pub struct Array<T> {
+    shape: Vec<u64>
+    values: Vec<T>
+}
+
+pub fn Array.ndim<T>(a: Array<T>) -> u64 { a.shape.len() }
+pub fn Array.len<T>(a: Array<T>) -> u64 { a.values.len() }
+
+priv fn array_size(shape: [u64]) -> u64 fails { Error } {
+    for dim in shape { if dim == 0 { return 0 } }
+    let n = 1u64
+    for dim in shape {
+        if dim > std.u64.MAX / n { fail overflow_error("array shape is too large") }
+        n *= dim
+    }
+    n
+}
+
+pub fn Array.new<T>(move shape: Vec<u64>, move values: Vec<T>) -> Array<T> fails { Error } {
+    if array_size(shape)? != values.len() { fail value_error("array shape does not match value count") }
+    Array<T> { shape, values }
+}
+
+priv fn flat_index(shape: [u64], count: u64, indices: [i64]) -> u64 fails { Error } {
+    if indices.len != shape.len { fail index_error("expected one index per array dimension") }
+    if array_size(shape)? != count { fail value_error("array shape does not match value count") }
+    if count == 0 { fail index_error("array index out of range") }
+    let offset = 0u64
+    for i in 0..indices.len {
+        let index = indices[i]
+        let dim = shape[i]
+        if dim == 0 || dim > std.i64.MAX.to_u64() { fail index_error("array index out of range") }
+        let pos = if index < 0 { dim.to_i64() + index } else { index }
+        if pos < 0 || pos.to_u64() >= dim { fail index_error("array index out of range") }
+        offset = offset * dim + pos.to_u64()
+    }
+    offset
+}
+
+pub fn Array.get<T: std.Copy>(a: Array<T>, indices: [i64]) -> T fails { Error } {
+    a.values[flat_index(a.shape, a.len(), indices)?]
+}
+
+pub fn Array.set<T: std.Copy + std.Storable>(mut a: Array<T>, indices: [i64], value: T) fails { Error } {
+    let index = flat_index(a.shape, a.len(), indices)?
+    a.values[index] = value
+}
+
+/// Read without copying the rest of the buffer. Negative indices count
+/// from the end of an axis.
+pub fn Buffer.get_at<T: Element + std.Copy>(b: Buffer, indices: [i64]) -> T needs { Python } fails { Error } {
+    let items = read_items<T>(b, true, indices)?
+    items.pop() catch { _ => fail runtime_error("empty array element") }
+}
+
+pub fn Buffer.set_at<T: Element + std.Copy>(b: Buffer, indices: [i64], value: T) needs { Python } fails { Error } {
+    write_items<T>(b, true, indices, [value])?
+}
+
+/// Copy a numeric buffer, preserving shape and converting to native byte order.
+pub fn Buffer.to_array<T: Element>(b: Buffer) -> Array<T> needs { Python } fails { Error } {
+    let values = read_items<T>(b, false, [])?
+    Array<T> { shape: b.shape()?, values }
+}
+
+/// Write one value per element in logical C order, respecting the destination strides.
+pub fn Buffer.copy_from<T: Element>(b: Buffer, values: [T]) needs { Python } fails { Error } {
+    write_items<T>(b, false, [], values)?
+}
+
+pub fn Object.as_array<T: Element>(o: Object) -> Array<T> needs { Python } fails { Error } {
+    let mark = checkpoint()
+    let view = o.buffer()?
+    let copied = try view.to_array<T>()
+    view.release()?
+    let result = copied?
+    mark.release()?
+    result
+}
+
+/// Explicitly opt into numpy.asarray, including dtype conversion and
+/// third-party array protocols. Plain Array arguments require a buffer.
+pub fn Object.coerce_array<T: Element>(o: Object) -> Array<T> needs { Python } fails { Error } {
+    let mark = checkpoint()
+    let numpy = import_module("numpy")?
+    let data = numpy.method("asarray", [o, string(Element.dtype<T>())?])?
+    let result = data.as_array<T>()?
+    mark.release()?
+    result
+}
+
+/// Create a NumPy ndarray. Only output conversion imports NumPy.
+pub fn Array.numpy<T: Element>(a: Array<T>) -> Object needs { Python } fails { Error } {
+    if array_size(a.shape)? != a.len() { fail value_error("array shape does not match value count") }
+    let numpy = import_module("numpy")?
+    let data = numpy.method("empty", [list_u64(a.shape)?, string(Element.dtype<T>())?])?
+    let b = data.buffer_mut()?
+    let written = try b.copy_from<T>(a.values)
+    b.release()?
+    written?
+    data
+}

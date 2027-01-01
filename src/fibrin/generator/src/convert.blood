@@ -46,6 +46,7 @@ fn read_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let ty = t.blood
     let children = t.children
+    if t.kind == "py.Array" { return "o.as_array<${m.types[children[0]].blood}>()?" }
     let numeric = numeric_items(m, t)
     if !numeric.is_empty() { return "o.as_${numeric}s()?" }
     if t.kind == "class" || t.kind == "union" {
@@ -127,6 +128,7 @@ priv fn write_child(m: Module, index: u64, expr: str) -> str {
 fn write_type(m: Module, t: Type) -> str {
     let tag = t.tag
     let children = t.children
+    if t.kind == "py.Array" { return "v.numpy()?" }
     let numeric = numeric_items(m, t)
     if !numeric.is_empty() { return "py.list_$numeric(v)?" }
     if t.kind == "enum" || t.kind == "int_enum" {

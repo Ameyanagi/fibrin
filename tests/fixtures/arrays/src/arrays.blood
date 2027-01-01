@@ -1,0 +1,65 @@
+namespace fibrin_arrays
+
+pub fn echo_i8(move a: py.Array<i8>) -> py.Array<i8> { a }
+pub fn echo_i16(move a: py.Array<i16>) -> py.Array<i16> { a }
+pub fn echo_i32(move a: py.Array<i32>) -> py.Array<i32> { a }
+pub fn echo_i64(move a: py.Array<i64>) -> py.Array<i64> { a }
+pub fn echo_u8(move a: py.Array<u8>) -> py.Array<u8> { a }
+pub fn echo_u16(move a: py.Array<u16>) -> py.Array<u16> { a }
+pub fn echo_u32(move a: py.Array<u32>) -> py.Array<u32> { a }
+pub fn echo_u64(move a: py.Array<u64>) -> py.Array<u64> { a }
+pub fn echo_f32(move a: py.Array<f32>) -> py.Array<f32> { a }
+pub fn echo_f64(move a: py.Array<f64>) -> py.Array<f64> { a }
+pub fn echo_bool(move a: py.Array<bool>) -> py.Array<bool> { a }
+pub fn echo_complex(move a: py.Array<py.Complex>) -> py.Array<py.Complex> { a }
+
+/// @py(nogil)
+pub fn scaled(move a: py.Array<f64>, by: f64) -> py.Array<f64> {
+    for i in 0..a.len() { a.values[i] *= by }
+    a
+}
+
+pub fn pick(a: py.Buffer, indices: Vec<i64>) -> f64 needs { py.Python } fails { py.Error } {
+    a.get_at<f64>(indices)?
+}
+
+pub fn put(a: py.Buffer, indices: Vec<i64>, value: f64) needs { py.Python } fails { py.Error } {
+    a.set_at(indices, value)?
+}
+
+pub fn replace(a: py.Buffer, values: Vec<f64>) needs { py.Python } fails { py.Error } {
+    a.copy_from<f64>(values)?
+}
+
+pub fn updated(move a: py.Array<i32>, indices: Vec<i64>, value: i32) -> (i32, py.Array<i32>) fails { py.Error } {
+    let old = a.get(indices)?
+    a.set(indices, value)?
+    (old, a)
+}
+
+pub fn make(move shape: Vec<u64>, move values: Vec<f64>) -> py.Array<f64> fails { py.Error } {
+    py.Array.new(move shape, move values)?
+}
+
+pub fn invalid() -> py.Array<i64> { py.Array { shape: [5], values: [1] } }
+
+/// @py(nogil)
+pub fn total(a: py.Array<f64>) -> f64 {
+    let result = 0.0f64
+    for x in a.values { result += x }
+    result
+}
+
+pub fn snapshot(data: py.Object, cb: py.Object) -> f64 needs { py.Python } fails { py.Error } {
+    let snapshot = try data.as_array<f64>()
+    let _ = cb.call([])?
+    total(snapshot?)
+}
+
+pub fn as_doubles(data: py.Object) -> py.Array<f64> needs { py.Python } fails { py.Error } {
+    data.coerce_array<f64>()?
+}
+
+pub fn call_array(source: py.Array<f64>, operation: py.Object) -> py.Object needs { py.Python } fails { py.Error } {
+    operation.call([source.numpy()?])?
+}

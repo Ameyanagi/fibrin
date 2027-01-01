@@ -154,6 +154,18 @@ _SCALAR = {
     **{f"{prefix}{bits}": "int" for prefix in "iu" for bits in (8, 16, 32, 64)},
 }
 
+_ARRAY_DTYPES = {
+    **{
+        f"{s}{n}": f"{name}{n}"
+        for s, name in (("i", "int"), ("u", "uint"))
+        for n in (8, 16, 32, 64)
+    },
+    "f32": "float32",
+    "f64": "float64",
+    "py.Complex": "complex128",
+    "bool": "bool_",
+}
+
 _PARAM_KIND = {
     inspect.Parameter.POSITIONAL_ONLY: "pos",
     inspect.Parameter.POSITIONAL_OR_KEYWORD: "normal",
@@ -260,6 +272,14 @@ class Interface:
         if ty == "Vec<u8>":
             return Type(ty, "bytes", "bytes")
         kind, _, rest = ty.partition("<")
+        if kind == "py.Array" and rest.endswith(">"):
+            scalar = rest[:-1]
+            if scalar not in _ARRAY_DTYPES:
+                raise FibrinError(
+                    f"unsupported array element type {scalar!r}. Expected a fixed-width number, bool or py.Complex"
+                )
+            hint = f"_npt.NDArray[_np.{_ARRAY_DTYPES[scalar]}]"
+            return Type(ty, kind, hint, [self.resolve(scalar)])
         if kind in ("Vec", "Set", "Map", "Option", "Result") and rest.endswith(">"):
             raw = split_top(rest[:-1])
             if len(raw) != (2 if kind in ("Map", "Result") else 1):
@@ -618,6 +638,7 @@ class Interface:
             "std.Set",
             "std.Box",
             "py.Error",
+            "py.Array",
             "std.bytes.Bytes",
             "std.bigint.BigInt",
             "std.path.OsPath",
