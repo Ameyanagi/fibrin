@@ -45,6 +45,7 @@ def test_shared_reads_do_not_exclude_other_readers(core):
         for _ in range(250):
             assert len(series) == 100000 and series[42] == 3
         assert series.sum() == 300000
+        assert core.combined_length(series, series) == 200000
         with pytest.raises(IndexError, match="outside series"):
             series[len(series)]
 
@@ -72,6 +73,36 @@ def test_read_callback_can_reenter_and_update_a_new_version(core):
 
     assert history.last_after(update) is first
     assert history.last_after(lambda: None) is second
+
+
+def test_arguments_share_snapshots_and_keep_older_references(core):
+    first, second = object(), object()
+    a = core.History([first])
+    b = core.History([second])
+
+    def change_both():
+        a.replace(None)
+        b.replace(None)
+        gc.collect()
+
+    assert core.last_pair_after(a, b, change_both) == (first, second)
+    a.copy_last(a)
+    assert len(a) == 2
+    b.replace(second)
+    a.copy_last(b)
+    assert a.last_after(lambda: None) is second
+    with pytest.raises(IndexError, match="no last item"):
+        a.copy_last(core.History([]))
+    assert len(a) == 3
+
+    left, right = core.Series(512), core.Series(3)
+    assert left.append_length(right, [1, 2]) == [1, 2, 515]
+    assert core.Series.with_length(left) == (core.Series, 512)
+    with pytest.raises(TypeError):
+        core.combined_length(left, a)
+    with pytest.raises(TypeError):
+        left.append_length(right, ["bad"])
+    assert core.combined_length(left, right) == 515
 
 
 def test_parallel_call_frames(core):

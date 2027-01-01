@@ -28,8 +28,6 @@ fn call_expression(m: Module, f: Function) -> str {
             else { append_arg(mut args, "r#${cls.members[i]}: a$i") }
         } else if p.mode == "mut" {
             append_arg(mut args, "mut a$i")
-        } else if p.mode == "move" && f.borrowed() {
-            append_arg(mut args, "a$i.clone()")
         } else if p.mode == "move" {
             append_arg(mut args, "move a$i")
         } else { append_arg(mut args, "a$i") }
@@ -77,44 +75,95 @@ fn emit_body(m: Module, f: Function, mut out: str) {
     }
 }
 
-fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
+// A read parameter borrows the stored immutable value. The outer adapter
+// acquires snapshots in Python argument order, then lends all of them for
+// one call. Nested values and moved arguments still need their own storage.
+priv fn shared_arg(m: Module, f: Function, p: Param) -> bool {
+    if f.kind == "record" || !p.mode.is_empty() || !p.fallback.is_empty() { return false }
+    let t = m.types[p.ty]
+    (t.kind == "class" || t.kind == "union") && m.classes[t.tag.to_u64()].shared
+}
+
+priv fn needs_helper(m: Module, f: Function) -> bool {
+    if f.borrowed() { return true }
+    for p in f.args {
+        if shared_arg(m, f, p) { return true }
+    }
+    false
+}
+
+priv fn emit_helper(m: Module, f: Function, index: u64, signature: str, mut out: str) {
+    let params = ""
+    let take = ""
+    if f.borrowed() {
+        let modifier = if f.receiver == "mut" { "mut " } else { "" }
+        append_arg(mut params, "${modifier}instance: ${m.classes[f.owner.to_u64()].symbol}")
+    } else if f.receiver == "class" { append_arg(mut params, "cls: py.Object") }
+    for i in 0..f.args.len() {
+        let p = f.args[i]
+        let ty = m.types[p.ty].blood
+        if p.mode == "move" {
+            // A Shared.with closure borrows its captures. Transfer a converted
+            // owner exactly once, without cloning its vector or array data.
+            append_arg(mut params, "mut owned$i: Option<$ty>")
+            take.push("    let .Some(a$i) = std.mem.replace(mut owned$i, .None) else { fail py.runtime_error(\"missing converted argument\") }\n")
+        } else { append_arg(mut params, "a$i: $ty") }
+    }
+    out.push("\npriv fn fibrin_invoke_$index($params)$signature {\n$take")
+    emit_body(m, f, mut out)
+    out.push("}\n")
+}
+
+priv fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
     if f.borrow { emit_borrowed_adapter(m, f, index, mut out); return }
     let services = if f.nogil { "py.Python, FibrinThread" } else { "py.Python" }
     let providers = services.clone()
     for provider in f.providers { append_arg(mut providers, provider) }
     for service_name in f.services { append_arg(mut services, service_name) }
     let signature = " -> py.Object needs { $services } fails { py.Error }"
-    let mut_arg = if f.receiver == "mut" { "mut " } else { "" }
-    if f.borrowed() {
-        let owner = m.classes[f.owner.to_u64()].symbol
-        let params = "${mut_arg}instance: $owner"
-        for i in 0..f.args.len() {
-            params.push(", a$i: ${m.types[f.args[i].ty].blood}")
-        }
-        out.push("\npriv fn fibrin_method_$index($params)$signature {\n")
-        emit_body(m, f, mut out)
-        out.push("}\n")
-    }
+    let helper = needs_helper(m, f)
+    if helper { emit_helper(m, f, index, signature, mut out) }
+
     out.push("\npriv fn fibrin_call_$index()$signature {\n")
-    if f.receiver == "class" { out.push("    let cls = py.receiver()?\n") }
+    let args = ""
+    let enter = ""
+    let leave = ""
+    let write = f.receiver == "mut"
+    if f.receiver == "class" {
+        out.push("    let cls = py.receiver()?\n")
+        append_arg(mut args, "cls")
+    } else if f.borrowed() {
+        append_arg(mut args, if write { "mut instance" } else { "instance" })
+    }
     if f.operator() { out.push("    py.Python.converting_operand(true)\n") }
     for i in 0..f.args.len() {
         let p = f.args[i]
-        let ty = m.types[p.ty].blood
-        let read = "fibrin_read_${p.ty}(py.arg($i)?)?"
-        out.push("    let a$i: $ty = ")
-        if p.fallback.is_empty() { out.push("$read\n") }
-        else { out.push("if py.supplied($i) { $read } else { ${p.fallback} }\n") }
+        let t = m.types[p.ty]
+        let ty = t.blood
+        if shared_arg(m, f, p) {
+            let tag = if t.kind == "union" { "py.variant_tag(obj$i, ${t.tag})?" } else { "${t.tag}" }
+            out.push("    let obj$i = py.arg($i)?\n")
+            out.push("    let saved$i = py.native_shared<$ty>(obj$i, $tag, false)?\n")
+            out.push("    defer Shared.release(move saved$i)\n")
+            enter.push("saved$i.with { a$i => ")
+            leave.push(" }")
+        } else {
+            let read = "fibrin_read_${p.ty}(py.arg($i)?)?"
+            out.push("    let a$i: $ty = ")
+            if p.fallback.is_empty() { out.push("$read\n") }
+            else { out.push("if py.supplied($i) { $read } else { ${p.fallback} }\n") }
+        }
+        if helper && p.mode == "move" {
+            out.push("    let owned$i: Option<$ty> = .Some(move a$i)\n")
+            append_arg(mut args, "mut owned$i")
+        } else { append_arg(mut args, "a$i") }
     }
     if f.operator() { out.push("    py.Python.converting_operand(false)\n") }
     if f.borrowed() {
         let cls = m.classes[f.owner.to_u64()]
         let owner = cls.symbol
-        let args = "${mut_arg}instance"
-        for i in 0..f.args.len() { args.push(", a$i") }
         out.push("    let obj = py.receiver()?\n")
         let tag = if cls.kind == "union" { "py.variant_tag(obj, ${f.owner})?" } else { "${f.owner}" }
-        let write = f.receiver == "mut"
         if !cls.shared {
             out.push("    let instance = py.native_value<$owner>(obj, $tag, $write)?\n")
         } else if write {
@@ -122,9 +171,14 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
         } else {
             out.push("    let saved = py.native_shared<$owner>(obj, $tag, false)?\n")
             out.push("    defer Shared.release(move saved)\n")
+            enter.push("saved.with { instance => ")
+            leave.push(" }")
         }
-        if f.receiver == "mut" {
-            out.push("    let result = try fibrin_method_$index($args)\n")
+    }
+    if helper {
+        out.push("    let result = ${enter}try fibrin_invoke_$index($args)$leave\n")
+        if write {
+            let cls = m.classes[f.owner.to_u64()]
             let commit = if cls.shared { "commit_shared" } else { "commit" }
             if cls.references.is_empty() {
                 out.push("    py.$commit(obj, ${f.owner}, move instance)?\n")
@@ -132,13 +186,9 @@ fn emit_adapter(m: Module, f: Function, index: u64, mut out: str) {
                 out.push("    let refs = fibrin_links_${f.owner}(instance)\n")
                 out.push("    py.$commit(obj, ${f.owner}, move instance, refs)?\n")
             }
-            out.push("    result?\n")
-        } else if cls.shared {
-            out.push("    let result = saved.with { instance => try fibrin_method_$index($args) }\n    result?\n")
-        } else { out.push("    fibrin_method_$index($args)?\n") }
-    } else {
-        emit_body(m, f, mut out)
-    }
+        }
+        out.push("    result?\n")
+    } else { emit_body(m, f, mut out) }
     out.push("}\n")
     out.push("\n@export(\"fb_export_$index\")\npub fn fibrin_export_$index() -> u64 {\n")
     out.push("    provide { $providers } { py.finish(try fibrin_call_$index()) }\n}\n")

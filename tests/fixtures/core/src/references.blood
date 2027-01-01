@@ -72,3 +72,27 @@ pub fn Series.with_reader(s: Series, f: py.Object) -> u64 needs { py.Python } fa
     let _ = f.call([])?
     s.values.len()
 }
+
+/// @py(nogil)
+pub fn combined_length(a: Series, b: Series) -> u64 { a.values.len() + b.values.len() }
+
+pub fn Series.append_length(s: Series, other: Series, move out: Vec<u64>) -> Vec<u64> {
+    out.push(combined_length(s, other))
+    out
+}
+
+/// @py(classmethod)
+pub fn Series.with_length(cls: py.Object, other: Series) -> (py.Object, u64) {
+    (cls, other.values.len())
+}
+
+pub fn History.copy_last(mut h: History, other: History) fails { py.Error } {
+    if other.items.is_empty() { fail py.index_error("no last item") }
+    h.items.push(other.items[other.items.len() - 1])
+}
+
+pub fn last_pair_after(a: History, b: History, f: py.Object) -> (py.Object, py.Object) needs { py.Python } fails { py.Error } {
+    let _ = f.call([])?
+    if a.items.is_empty() || b.items.is_empty() { fail py.index_error("no last item") }
+    (a.items[a.items.len() - 1], b.items[b.items.len() - 1])
+}

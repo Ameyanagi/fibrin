@@ -98,7 +98,7 @@ Every native instance supports weak references. Add `@py(dict)` to allow arbitra
 
 ## Snapshots and failures
 
-Read methods can overlap, including callbacks that reenter Python. A method sees the receiver as it was at the start of the call. Fibrin shares storage for receivers containing strings and collections, so reading a single element does not copy the collection. Returning a whole list still converts all its elements.
+Read methods can overlap, including callbacks that reenter Python. A method sees the receiver as it was when the borrow began. Fibrin shares immutable storage for receivers and direct read-only arguments containing strings and collections. Looking up one element or passing a large instance to a function that reads its length takes no additional copy of the collection. A `move` argument, a class inside a converted container or an instance returned to Python needs its own value. Returning a whole list still converts all its elements.
 
 A `mut` call takes an exclusive borrow and works on a copy. It commits the new value on success and on a declared failure. A conflicting borrow raises `RuntimeError` immediately. Readers that already have a snapshot can finish on the old value. Use a Python lock to serialize competing writers.
 
