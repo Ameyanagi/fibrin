@@ -8,7 +8,7 @@ from dataclasses import asdict
 from ..errors import FibrinError
 from . import cases
 from .compare import _equal, compare
-from .invocation import Issue, call_text, display_value, oracle_input, shrink, wheel_options
+from .invocation import Issue, call_text, count, display_value, oracle_input, shrink, wheel_options
 from .plan import Binding, StateMachine
 from .process import Worker
 from .regressions import Mismatch
@@ -184,8 +184,8 @@ class SequenceRun:
                 )
             self.check(choices)
         print(
-            f"  {self.machine.name} passed {trials} sequences, {self.calls} method calls, "
-            f"{self.failures} declared failures, {self.traps} traps"
-            + (" with Python reference" if self.reference else ""),
+            f"  {self.machine.name} passed {count(trials, 'sequence')}, "
+            f"{count(self.calls, 'method call')}, {count(self.failures, 'declared failure')}, "
+            f"{count(self.traps, 'trap')}" + (" with Python reference" if self.reference else ""),
             flush=True,
         )

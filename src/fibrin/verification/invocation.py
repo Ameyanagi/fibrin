@@ -13,6 +13,10 @@ from .plan import FLOATS, Binding
 from .process import Worker
 
 
+def count(n: int, unit: str) -> str:
+    return f"{n} {unit}" + ("" if n == 1 else "s")
+
+
 def oracle_input(binding: Binding, data: dict) -> dict:
     raw = {"omit": data["omit"]}
     for i, p in enumerate(binding.args):

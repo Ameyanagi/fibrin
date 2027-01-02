@@ -14,7 +14,7 @@ from ..toolchain import Target
 from ..verify_config import Verification
 from . import cases, regressions
 from .compare import compare
-from .invocation import call_text, oracle_input, outcome, shrink, wheel_options
+from .invocation import call_text, count, oracle_input, outcome, shrink, wheel_options
 from .oracle import compile_oracle
 from .plan import Binding, plan
 from .process import Worker
@@ -126,19 +126,15 @@ class _Run:
             )
             self.check(choices)
         if self.reference:
-            print(f"  {self.b.label} passed {_count(trials, 'Python reference case')}", flush=True)
+            print(f"  {self.b.label} passed {count(trials, 'Python reference case')}", flush=True)
             return
         for probe in range(len(self.probes)):
             self.check([4, 0] + [1] * (cases.width(self.b) - 2), probe)
         print(
-            f"  {self.b.label} passed {_count(trials, 'case')} "
-            f"({_count(self.errors, 'exception')}), {_count(len(self.probes), 'conversion check')}",
+            f"  {self.b.label} passed {count(trials, 'case')} "
+            f"({count(self.errors, 'exception')}), {count(len(self.probes), 'conversion check')}",
             flush=True,
         )
-
-
-def _count(n: int, unit: str) -> str:
-    return f"{n} {unit}" + ("" if n == 1 else "s")
 
 
 def verify_bindings(
@@ -168,8 +164,15 @@ def verify_bindings(
         selected = [saved[0].name]
     else:
         saved = regressions.saved_cases(root, selected)
-    checks, machines, skipped = plan(build, spec, selected)
     configs = {c.name: c for c in build.project.verify}
+    # A committed regression opts in to that exact sequence. Only explicit
+    # selection or a class table enables generation of additional sequences.
+    replay_only = {
+        item.name
+        for item in saved
+        if item.prefix == cases.STATE and item.name not in configs and item.name not in selected
+    }
+    checks, machines, skipped = plan(build, spec, selected, replay_only)
     tree = build.work / "bindings-wheel"
     with zipfile.ZipFile(archive) as wheel:
         wheel.extractall(tree)
@@ -263,8 +266,9 @@ def verify_bindings(
         if replay:
             return
         try:
-            for check in runs.values():
-                check.run(trials, seed)
+            for (name, _, _), check in runs.items():
+                if name not in replay_only:
+                    check.run(trials, seed)
         except Mismatch as exc:
             if destination:
                 try:
@@ -276,6 +280,6 @@ def verify_bindings(
                 print(f"Saved regression case to {destination}", flush=True)
             raise
         print(
-            f"Verified {_count(len(checks) + len(machines), 'binding')}, {len(skipped)} skipped, seed {seed}",
+            f"Verified {count(len(checks) + len(machines), 'binding')}, {len(skipped)} skipped, seed {seed}",
             flush=True,
         )

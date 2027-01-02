@@ -290,9 +290,9 @@ def machine_for(
 
 
 def plan(
-    build: Build, spec: Module, selected: list[str]
+    build: Build, spec: Module, selected: list[str], replay_only: set[str]
 ) -> tuple[list[Binding], list[StateMachine], list[str]]:
-    wanted = set(selected)
+    wanted = set(selected) | replay_only
     configured = {conf.name: conf for conf in build.project.verify}
     missing = (
         configured.keys()

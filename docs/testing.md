@@ -138,6 +138,9 @@ Add `reference = "tests/reference.py:Counter"` to check an independent
 Python class with the same constructor, methods, exception fields and
 observable state. A mismatch prints the reduced sequence and an `fs1_`
 token. Use `--save-failure` and `--replay` just as for a function.
+If you save a case under `tests/fibrin/` with `--binding Counter`, the full
+suite replays that case even without a class table. Add the table to generate
+fresh sequences on every run.
 
 The default is six steps per trial. Choose 1–16 steps within the 146-draw
 replay limit. Keep sequences short for expensive methods because the Blood

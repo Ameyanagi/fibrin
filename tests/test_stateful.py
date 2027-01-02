@@ -107,7 +107,7 @@ def test_commits_declared_errors_rolls_back_traps_and_continues(account, capfd):
     )
 
 
-def test_detects_lost_failure_commit_in_wheel_and_replays(account, monkeypatch, capfd):
+def break_failure_commit(patch):
     archive = Build.archive
 
     def broken(build):
@@ -118,9 +118,13 @@ def test_detects_lost_failure_commit_in_wheel_and_replays(account, monkeypatch, 
         path.write_text(code.replace(before, "    instance.moves += 1\n" + before))
         archive(build)
 
+    patch.setattr(Build, "archive", broken)
+
+
+def test_detects_lost_failure_commit_in_wheel_and_replays(account, monkeypatch, capfd):
     cmd = ["verify", str(account), "--offline"]
     with monkeypatch.context() as bad:
-        bad.setattr(Build, "archive", broken)
+        break_failure_commit(bad)
         assert (
             main([*cmd, "--binding", "Counter", "--save-failure", "tests/fibrin/reject.json"]) == 1
         )
@@ -139,6 +143,24 @@ def test_detects_lost_failure_commit_in_wheel_and_replays(account, monkeypatch, 
     path.write_text(path.read_text().replace("steps = 6", "steps = 2"))
     assert main([*cmd, "--replay", token]) == 1
     assert "does not match" in capfd.readouterr().err
+
+
+def test_saved_class_replay_without_random_opt_in(account, monkeypatch, capfd):
+    path = account / "pyproject.toml"
+    path.write_text(path.read_text().replace(CONFIG, ""))
+    cmd = ["verify", str(account), "--offline", "--trials", "1"]
+    with monkeypatch.context() as patch:
+        break_failure_commit(patch)
+        assert main([*cmd, "--binding", "Counter", "--save-failure", "tests/fibrin/case.json"]) == 1
+        assert "after a declared failure" in capfd.readouterr().err
+        assert main([*cmd, "--bindings"]) == 1
+        assert "stateful binding mismatch" in capfd.readouterr().err
+    assert main([*cmd, "--bindings"]) == 0
+    out = capfd.readouterr().out
+    assert "Replayed Counter successfully" in out
+    assert "Counter passed" not in out
+    assert main([*cmd, "--binding", "Counter"]) == 0
+    assert "Counter passed 1 sequence," in capfd.readouterr().out
 
 
 def test_invalid_python_model_state_after_trap(account, capfd):
