@@ -91,7 +91,7 @@ def _value(value: Any, spec: dict) -> Any:
     return value
 
 
-def _invalid(value: Any, ty: str, probe: str) -> Any:
+def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
     if probe == "bool":
         return True
     if probe == "integer":
@@ -109,6 +109,21 @@ def _invalid(value: Any, ty: str, probe: str) -> Any:
         return value.toreadonly()
     if probe == "strided":
         return value[::-1]
+    if probe == "wrong-shape":
+        return value[:-1]
+    code: Any = CODES[ty]
+    if probe == "unaligned":
+        data = bytearray(value.nbytes + 1)
+        return memoryview(data)[1:].cast(code, shape=value.shape)
+    if probe == "byte-swapped":
+        return numpy.asarray(value).astype(numpy.dtype(CODES[ty]).newbyteorder("S"))
+    if probe.startswith(("alias-", "overlap-")):
+        index = int(probe.split("-")[1])
+        _, raw, view = next(entry for entry in exports if entry[0] == index)
+        if probe.startswith("alias-"):
+            return view
+        # Include the trailing guard in a second view, offset by one element.
+        return memoryview(raw)[2:].cast("B").cast(code, shape=value.shape)
     if probe == "wrong-dtype":
         wrong = {
             "b": "B",
@@ -163,15 +178,25 @@ class Wheel:
                 code = CODES[ty]
                 shape = case[f"s{i}"]
                 raw = array.array(code, [37, *value, 73])
-                view: Any = memoryview(raw)[1:-1]
-                if len(shape) > 1:
-                    if not value:
-                        view.release()
-                        view = memoryview(self.numpy.empty(shape, dtype=code))
-                    else:
+                view: Any
+                if self.numpy is not None and p["layout"] == "view":
+                    view = memoryview(
+                        self.numpy.ndarray(
+                            shape,
+                            dtype=code,
+                            buffer=raw,
+                            offset=(1 + case[f"o{i}"]) * raw.itemsize,
+                            strides=case[f"t{i}"],
+                        )
+                    )
+                elif not value and len(shape) > 1:
+                    view = memoryview(self.numpy.empty(shape, dtype=code))
+                else:
+                    view = memoryview(raw)[1:-1]
+                    if len(shape) != 1:
                         view = view.cast("B").cast(code, shape=shape)
-                if case.get(f"o{i}", 0):
-                    view = view[::-1]
+                    if case.get(f"o{i}", 0):
+                        view = view[::-1]
                 exports.append((i, raw, view))
                 # Exercise NumPy's own buffer exporter as well as memoryview.
                 value = (
@@ -180,7 +205,7 @@ class Wheel:
                 if i == output_index:
                     dest = value
             if probe and i == probe[0]:
-                value = _invalid(value, ty, probe[1])
+                value = _invalid(value, ty, probe[1], exports, self.numpy)
             if p["keyword"]:
                 keywords[p["name"]] = value
             else:
@@ -190,6 +215,8 @@ class Wheel:
         try:
             result = function(*positional, **keywords)
         except BaseException as exc:
+            if output_index >= 0 and dest is None:
+                response["discarded_output"] = True
             response["error"] = {
                 "name": type(exc).__qualname__,
                 "message": str(exc),
@@ -220,6 +247,8 @@ class Wheel:
             p = params[i]
             if raw[0] != 37 or raw[-1] != 73:
                 response["problem"] = f"guard changed for {p['name']}"
+            if probe and _value(raw[1:-1], p) != _value(case[f"a{i}"], p):
+                response["problem"] = f"rejected input changed {p['name']}"
             if p["mode"] == "mut":
                 mutations.append(_value(raw[1:-1], p))
             elif _value(raw[1:-1], p) != _value(case[f"a{i}"], p):

@@ -3,6 +3,7 @@
 import re
 import shutil
 import sys
+import venv
 from pathlib import Path
 
 import pytest
@@ -102,6 +103,8 @@ def test_verify_mutations_shapes_views_and_rejections(capfd):
         "materialize",
         "read_matrix",
         "amplify",
+        "matrix_info",
+        "copy_into",
         "scale_in_place",
         "echo_u64",
         "echo_bool",
@@ -118,6 +121,50 @@ def test_verify_mutations_shapes_views_and_rejections(capfd):
     for name in names:
         assert f"{name} passed 24 cases" in out
     assert f"Verified {len(names)} bindings, 0 skipped" in out
+    assert re.search(r"amplify_into passed .* 12 conversion checks", out)
+    # Scalar and 3-D inputs make materialize fail. Discarded internal outputs
+    # are unobservable, but caller-supplied destinations still get compared.
+    assert re.search(r"materialize passed 24 cases \([1-9]\d* exceptions\)", out)
+
+
+def test_wrong_stride_is_detected_and_replayable(tmp_path, monkeypatch, capfd):
+    pytest.importorskip("numpy")
+    root = create(tmp_path / "strided")
+    (root / "src/lib.blood").write_text(
+        "/// @py(borrow)\n"
+        "pub fn sample(x: py.View<f64>) -> f64 fails { py.Error } { x.get([1, 1])? }\n"
+    )
+    command = ["verify", str(root), "--offline"]
+    with monkeypatch.context() as bad:
+        _break_adapter(bad, "strides: strides0.to_vec()", "strides: [0i64, 0i64]")
+        assert main([*command, "--binding", "sample"]) == 1
+        err = capfd.readouterr().err
+        assert "binding mismatch in sample" in err
+        token = re.search("fb1_[a-zA-Z0-9_-]+", err)[0]
+        assert main([*command, "--replay", token]) == 1
+        assert token in capfd.readouterr().err
+    assert main([*command, "--replay", token]) == 0
+
+
+def test_stdlib_only_buffers_with_and_without_layout(tmp_path, capfd):
+    # Run the worker in a brand new interpreter without NumPy or Fibrin.
+    env = tmp_path / "empty"
+    venv.EnvBuilder(with_pip=False).create(env)
+    python = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    root = create(tmp_path / "plain_views")
+    (root / "tests/test_add.py").unlink()
+    (root / "tests").rmdir()
+    (root / "src/lib.blood").write_text(
+        '/// @py(borrow, out="target", like="source")\n'
+        "pub fn copy(source: [i32], mut target: [i32], meta: py.Layout) {\n"
+        "    assert meta.ndim() == 1\n"
+        "    for i in 0..source.len { target[i] = source[i] }\n"
+        "}\n"
+        "/// @py(borrow)\n"
+        "pub fn sample(x: py.View<f64>) -> f64 fails { py.Error } { x.get([0, 0])? }\n"
+    )
+    assert main(["verify", str(root), "--offline", "--bindings", "-i", str(python)]) == 0
+    assert "Verified 2 bindings, 0 skipped" in capfd.readouterr().out
 
 
 def test_no_verifiable_export_fails(tmp_path, capfd):

@@ -42,17 +42,51 @@ def width(b: Binding) -> int:
 
 def boundary(b: Binding, trial: int) -> list[int]:
     # Interleave boundary cases with the draws from Blood's native tape.
-    flags = trial % 4
+    # Exercise the largest first argument with the actual Blood defaults.
+    flags = 3 if trial == 10 else trial % 4
     return [trial, flags, *[(trial + i) % 12 for i in range(width(b) - 2)]]
 
 
-def _shape(param: Argument, selector: int) -> list[int]:
+def _shape(param: Argument, selector: int, numpy: bool) -> list[int]:
     if param.layout or param.kind == "array":
-        return [[2, 3], [1, 2], [0, 2], [2, 2], [3, 1], [1, 1]][selector % 6]
+        # memoryview.cast cannot build empty multidimensional views.
+        empty = [0, 2] if numpy else [0]
+        return [
+            [2, 3],
+            [1, 2],
+            empty,
+            [2, 2],
+            [3, 1],
+            [1, 1],
+            [],
+            [1, 3, 2],
+            [3],
+            [2, 3],
+            [2, 3],
+            [2, 3],
+        ][selector % 12]
     return [[1], [2], [0], [3], [6], [4]][selector % 6]
 
 
-def case(b: Binding, choices: list[int]) -> dict[str, Any]:
+def _layout(shape: list[int], size: int, selector: int) -> tuple[list[int], int]:
+    step = size
+    strides = []
+    for axis in reversed(shape):
+        strides.append(step)
+        step *= axis
+    strides.reverse()
+    if selector == 3:
+        return [-strides[0], strides[1]], (shape[0] - 1) * shape[1]
+    if selector == 9:
+        return [size, shape[0] * size], 0
+    if selector == 10:
+        return [0, size], 0
+    if selector == 11:
+        return [strides[0], -size], shape[1] - 1
+    return strides, 0
+
+
+def case(b: Binding, choices: list[int], numpy: bool) -> dict[str, Any]:
     """Never execute replay text. Only numeric choices reach the generator."""
     words = iter(choices)
     shape_draw, flags = next(words, 0), next(words, 0)
@@ -67,7 +101,7 @@ def case(b: Binding, choices: list[int]) -> dict[str, Any]:
                 else _scalar(p.element, draw)
             )
             continue
-        shape = _shape(p, shape_draw)
+        shape = _shape(p, shape_draw, numpy)
         output = b.fn.output_like >= 0 and i == len(b.args) - 1
         if output:
             shape = data[f"s{b.fn.output_like}"]
@@ -76,24 +110,43 @@ def case(b: Binding, choices: list[int]) -> dict[str, Any]:
         data[f"a{i}"] = [_scalar(p.element, 0 if output else v) for v in values[: math.prod(shape)]]
         if p.layout in ("layout", "view"):
             size = int(p.element[1:]) // 8
-            rows, cols = shape
-            reverse = p.layout == "view" and flags & 2 and rows > 1
-            data[f"t{i}"] = [-cols * size if reverse else cols * size, size]
-            data[f"o{i}"] = (rows - 1) * cols if reverse else 0
+            selector = shape_draw % 12 if p.layout == "view" else 0
+            if not numpy and selector >= 9:
+                selector = 0
+            data[f"t{i}"], data[f"o{i}"] = _layout(shape, size, selector)
+            if selector == 10:
+                # Broadcasting only needs the first row of physical storage.
+                data[f"a{i}"] = data[f"a{i}"][: shape[1]]
             data[f"z{i}"] = size
-    data["allocate"] = bool(flags & 2)
+    data["allocate"] = numpy and bool(flags & 2)
     return data
 
 
-def conversion_checks(b: Binding) -> Iterator[tuple[int, str, str]]:
+def conversion_checks(b: Binding, numpy: bool) -> Iterator[tuple[int, str, str]]:
     """Inputs that must be rejected by Python conversion, before calling Blood."""
     for i, p in enumerate(b.args):
         if p.kind == "slice":
             yield i, "wrong-dtype", "TypeError"
+            if p.element not in ("i8", "u8"):
+                yield i, "unaligned", "BufferError"
+                if numpy:
+                    yield i, "byte-swapped", "BufferError"
             if p.layout != "view":
                 yield i, "strided", "BufferError"
             if p.mode == "mut":
                 yield i, "readonly", "BufferError"
+            if b.fn.output_like >= 0 and i == len(b.args) - 1:
+                yield i, "wrong-shape", "ValueError"
+            for j, q in enumerate(b.args[:i]):
+                if (
+                    q.kind == "slice"
+                    and p.element == q.element
+                    and bool(p.layout) == bool(q.layout)
+                    and "mut" in (p.mode, q.mode)
+                ):
+                    yield i, f"alias-{j}", "BufferError"
+                    yield i, f"overlap-{j}", "BufferError"
+                    break
             continue
         if p.kind not in ("scalar", "option"):
             continue
@@ -139,7 +192,7 @@ def decode(raw: str) -> Replay:
             and isinstance(choices, list)
             and len(choices) <= 146
             and all(type(x) is int and 0 <= x <= MAX for x in choices)
-            and (probe is None or (type(probe) is int and 0 <= probe < 96))
+            and (probe is None or (type(probe) is int and 0 <= probe < 256))
         ):
             raise ValueError
         return Replay(name, digest, choices, probe, numpy)

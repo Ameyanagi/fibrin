@@ -129,6 +129,10 @@ def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
     changed = [p for p in b.args if p.mode == "mut"]
     if changed:
         mutated, reply = reply[-len(changed) :], reply[: -len(changed)]
+        if got.get("discarded_output") and reply[0] == "error" and b.fn.output_like >= 0:
+            # Omitted out= is internal to the adapter. A failure discards
+            # it, so compare all and only the buffers the caller can see.
+            changed, mutated = changed[:-1], mutated[:-1]
         if len(got["mutations"]) != len(mutated):
             return "incorrect number of writable buffers"
         for p, raw, after in zip(changed, mutated, got["mutations"], strict=True):

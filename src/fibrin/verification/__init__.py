@@ -57,7 +57,7 @@ class _Run:
         self.numpy = numpy
         self.index = index
         self.errors = 0
-        self.probes = list(cases.conversion_checks(binding))
+        self.probes = list(cases.conversion_checks(binding, numpy))
         fields: set[str] = set()
         if e := binding.exception:
             fields.update(d.name for d in e.details)
@@ -73,18 +73,7 @@ class _Run:
         }
 
     def materialize(self, choices: list[int]) -> dict:
-        if (
-            not self.numpy
-            and any(p.layout for p in self.b.args)
-            and choices
-            and choices[0] % 6 == 2
-        ):
-            # memoryview.cast cannot build a zero-sized multidimensional view.
-            choices = [0, *choices[1:]]
-        data = cases.case(self.b, choices)
-        if not self.numpy:
-            data["allocate"] = False
-        return data
+        return cases.case(self.b, choices, self.numpy)
 
     def discrepancy(self, choices: list[int], probe: int | None = None) -> str | None:
         data = self.materialize(choices)
