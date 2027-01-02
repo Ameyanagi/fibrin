@@ -38,11 +38,13 @@ python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
 fibrin doctor
 fibrin new demo
 cd demo
-fibrin verify
+fibrin verify --bindings
 fibrin develop
 python -c 'import demo; print(demo.add(19, 23))'
 fibrin build --release --sdist
 ```
+
+`verify --bindings` calls the same function directly in Blood and through the built Python wheel. It compares results, exceptions and changes to writable buffers. If they differ, it tries smaller inputs and prints a replay command. See [which functions it can check](docs/testing.md#compare-blood-and-python).
 
 The last command writes a native wheel and a source archive under `dist/`. The wheel contains the compiled module and a generated `.pyi` file. Users installing the wheel do not need Blood, Fibrin or Clang.
 
@@ -181,6 +183,7 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin stubgen` | Write Python type hints to disk |
 | `fibrin test` | Run pytest or unittest against a freshly built wheel |
 | `fibrin verify` | Check the bindings, run Blood tests and properties, then test the wheel |
+| `fibrin verify --bindings` | Also compare generated Python calls with direct Blood calls |
 | `fibrin develop` | Install into a virtual environment. Rerun after Blood changes |
 | `fibrin build -r --sdist` | Build an optimized wheel and source archive |
 | `fibrin sdist` | Create only the source distribution |

@@ -53,7 +53,7 @@ include = ["fibrin", "fibrin.*"]
 
 [tool.setuptools.package-data]
 fibrin = [
-    "py.typed", "native/*.h", "native/*.c",
+    "py.typed", "verification/*.blood", "native/*.h", "native/*.c",
     "runtime/package.blood", "runtime/src/*.blood",
     "generator/package.blood", "generator/src/*.blood",
 ]

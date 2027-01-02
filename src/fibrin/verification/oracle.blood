@@ -1,0 +1,49 @@
+// A private reference library. No CPython imports or generated adapter calls.
+namespace fibrin_cases
+
+@export("fb_draw")
+pub fn draw(seed: u64, mut output: [u64]) {
+    let tape = std.tape.fresh(seed)
+    for i in 0..output.len { output[i] = tape.pick_any() }
+}
+
+// Each request supplies the decisions taken on earlier candidates. The cursor
+// has no process-global state and a crashed worker can always be restarted.
+@export("fb_shrink")
+pub fn shrink(start: [u64], decisions: [u8], mut output: [u64]) -> u64 {
+    let cursor = std.tape.ShrinkCursor.new(std.Tape.replaying_strict(start.to_vec()), 128)
+    for decision in decisions {
+        let .Some(t) = cursor.next_candidate() else { return 0 }
+        if decision == 1 { let _ = cursor.record_tape(move t) }
+        else { cursor.record_reject() }
+    }
+    let .Some(candidate) = cursor.next_candidate() else { return 0 }
+    let n = candidate.draws.len()
+    if n > output.len { return 0 }
+    for i in 0..n { output[i] = candidate.draws[i] }
+    n + 1
+}
+
+priv fn write_response(response: str, mut output: [u8]) -> u64 {
+    if response.len() <= output.len {
+        for i in 0..response.len() { output[i] = response.byte(i) }
+    }
+    response.len()
+}
+
+priv fn bits32(values: [f32]) -> str {
+    let out: Vec<u32> = []
+    for v in values { out.push(v.to_bits()) }
+    std.json.encode(out)
+}
+
+priv fn bits64(values: [f64]) -> str {
+    let out: Vec<u64> = []
+    for v in values { out.push(v.to_bits()) }
+    std.json.encode(out)
+}
+
+priv fn array_response(shape: str, data: str) -> str {
+    let pair: Vec<str> = [shape.clone(), data.clone()]
+    std.json.encode(pair)
+}

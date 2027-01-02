@@ -19,6 +19,27 @@ New projects include a seeded Blood test. For shrinking and generated data, add 
 
 `--seed` and `--seeds` select the runner's seeded tests. Pass that seed to `verify.property` explicitly. Its `trials` parameter controls the number of cases inside each seed. For a Blood runner failure with a `bt1_` replay token, run `fibrin verify --blood-only --replay TOKEN`. A witness reported by the `verify` library goes in its own `replay` option. Both engines can run the pure tests in the example. Use Python tests for callbacks and other interactions with a live interpreter.
 
+## Compare Blood and Python
+
+`fibrin verify --bindings` adds a check between the Blood tests and the Python suite. Fibrin builds a separate reference library from the staged Blood sources without the generated Python adapter. Two isolated processes call the reference library and the actual wheel on the same inputs. This works with a new project, without any extra test dependencies.
+
+```sh
+fibrin verify examples/hello --bindings
+fibrin verify examples/arrays --binding scale_in_place --seed 42 --trials 100
+fibrin verify tests/fixtures/errors --binding count --binding lookup
+```
+
+Use this on deterministic, service-free module functions that are safe to call repeatedly with arbitrary inputs. The check runs your native code. Process separation protects the runner from crashes, but gives each process your normal permissions. Use `--binding NAME` with Python names to limit coverage. The command reports unsupported exports and fails if none can be checked or if an explicitly named export is unsupported.
+
+By default, each function gets 24 cases. These interleave fixed boundaries with draws from Blood's `std.Tape`, then check Python conversion failures separately. With binding checks enabled, `--seed` and `--trials` control the generated cases. Use `-k` and `--engine` to select ordinary Blood tests. Use a separate run for a Blood seed sweep or fuzzing.
+
+- Inputs and outputs include fixed-width integers, booleans, floats, strings, bytes, simple options, vectors and numeric arrays. The comparison distinguishes signed zeros and accepts different NaN payloads.
+- For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure.
+- Borrowed slices exercise writable storage, guards, defaults, invalid layouts and buffer release on success and failure. With NumPy installed in the selected interpreter, Fibrin also checks NumPy buffers, `py.Array`, and allocation for `out=`. Supplied output buffers must be returned by identity. Check performance separately to measure allocation costs.
+- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, multiple failure types and unsupported type combinations still need explicit tests.
+
+On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
+
 ## Test Fibrin itself
 
 The [error fixture](../tests/fixtures/errors/src/errors.blood) tests the same bindings from both languages. Its [property tests](../tests/fixtures/errors/src/errors_tests.blood) compare `fails` and `Result` and check the platform error numbers. A native [state model](../tests/fixtures/errors/src/handoff_tests.blood) checks that a saved kernel error can be taken exactly once, including after its slot is reused. The VM runs the portable properties. The in-memory filesystem and saved error slots require native execution.

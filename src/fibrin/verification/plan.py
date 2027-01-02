@@ -1,0 +1,161 @@
+"""Choose service-free functions with a lossless reference representation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass
+
+from ..compiler import Build
+from ..errors import FibrinError
+from ..model import ExceptionDef, Function, Module
+from ..signatures import parse_signature
+
+INTS = {f"{prefix}{size}" for prefix in "iu" for size in (8, 16, 32, 64)}
+FLOATS = {"f32", "f64"}
+SCALARS = INTS | FLOATS | {"bool", "str"}
+STANDARD = {"std.Overflow", "std.DivByZero", "std.NotFound", "std.Malformed", "std.json.Bad"}
+
+
+@dataclass(frozen=True)
+class Value:
+    kind: str
+    element: str
+
+
+@dataclass(frozen=True)
+class Argument(Value):
+    name: str
+    mode: str
+    keyword: bool
+    default: bool
+    implicit_none: bool
+    layout: str
+
+
+@dataclass
+class Binding:
+    fn: Function
+    args: list[Argument]
+    result: Value
+    failure: str
+    exception: ExceptionDef | None
+    returns_result: bool
+    rich: bool
+
+    @property
+    def fingerprint(self) -> str:
+        data = asdict(self)
+        # Type indices and docs can change when an unrelated export is added.
+        # The resolved types for this specific signature are already in data.
+        fn = data["fn"]
+        del fn["doc"], fn["result"]
+        for p in fn["args"]:
+            del p["ty"]
+        if exception := data["exception"]:
+            del exception["doc"]
+            for variant in exception["variants"]:
+                del variant["doc"]
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
+
+    @property
+    def uses_numpy(self) -> bool:
+        return self.result.kind == "array" or any(a.kind == "array" for a in self.args)
+
+    @property
+    def buffers(self) -> bool:
+        return any(a.kind == "slice" for a in self.args)
+
+
+def _form(m: Module, index: int) -> Value:
+    t = m.types[index]
+    if t.kind in SCALARS | {"()"}:
+        return Value("scalar", t.kind)
+    if t.kind == "bytes":
+        return Value("bytes", "u8")
+    if t.kind in ("Vec", "Option", "py.Array"):
+        child = m.types[t.children[0]].kind
+        if child in SCALARS:
+            return Value({"Vec": "vector", "Option": "option", "py.Array": "array"}[t.kind], child)
+    raise ValueError(f"unsupported {t.blood}")
+
+
+def _binding(m: Module, fn: Function, signature: str) -> Binding:
+    if fn.owner >= 0 or fn.kind != "function":
+        raise ValueError("requires a receiver or special dispatch")
+    if fn.asyncio:
+        raise ValueError("async function")
+    decl = parse_signature(signature)
+    if decl.needs or fn.providers or fn.services:
+        raise ValueError("requires services")
+    if re.search(r"\brequires\b", signature):
+        raise ValueError("has an input precondition")
+    if any(a.kind in ("args", "kwargs") for a in fn.args):
+        raise ValueError("variadic signature")
+    if len(fn.args) > 24:
+        raise ValueError("more than 24 arguments")
+    result = m.types[fn.result]
+    fallible = result.kind == "Result"
+    failures = [*fn.failures, *([result.failure] if fallible else [])]
+    if len(failures) > 1:
+        raise ValueError("multiple failure types")
+    failure = failures[0] if failures else ""
+    exception = next((e for e in m.exceptions if failure and e.symbol == failure), None)
+    if failure and not exception and failure not in {"py.Error", "str", "()", *STANDARD}:
+        raise ValueError(f"opaque failure {failure}")
+    if fn.show_error and exception and exception.variants:
+        raise ValueError("custom enum display")
+    args = []
+    raw = [q for q in decl.params if q.ty != "py.Layout"]
+    for p, q in zip(fn.args, raw, strict=True):
+        v = Value("slice", p.view) if p.view else _form(m, p.ty)
+        if v.element not in SCALARS:
+            raise ValueError(f"unsupported input {v.element}")
+        args.append(
+            Argument(
+                v.kind,
+                v.element,
+                p.name,
+                p.mode,
+                p.kind == "kw",
+                bool(p.fallback and q.default),
+                bool(not q.default and p.fallback == ".None" and v.kind == "option"),
+                p.layout,
+            )
+        )
+        if (
+            p.fallback
+            and not q.default
+            and not args[-1].implicit_none
+            and not (fn.output_like >= 0 and p.name == "out")
+        ):
+            raise ValueError("custom Python defaults")
+    value = _form(m, result.children[0] if fallible else fn.result)
+    return Binding(fn, args, value, failure, exception, fallible, m.rich_errors)
+
+
+def plan(build: Build, spec: Module, selected: list[str]) -> tuple[list[Binding], list[str]]:
+    wanted = set(selected)
+    checks: list[Binding] = []
+    skipped: list[str] = []
+    for fn in spec.functions:
+        if fn.kind != "function" or fn.owner >= 0 or (selected and fn.name not in wanted):
+            continue
+        wanted.discard(fn.name)
+        try:
+            binding = _binding(spec, fn, build.outline[fn.symbol.replace("r#", "")]["sig"])
+        except ValueError as exc:
+            if selected:
+                raise FibrinError(f"cannot verify {fn.name}: {exc}") from exc
+            skipped.append(f"{fn.name} ({exc})")
+            continue
+        checks.append(binding)
+    if wanted:
+        raise FibrinError(f"unknown module function {min(wanted)!r}")
+    skipped.extend(f"{c.name} (class)" for c in spec.classes if not selected and c.parent < 0)
+    if not checks:
+        raise FibrinError(
+            "no comparable bindings found" + (". Skipped " + ", ".join(skipped) if skipped else "")
+        )
+    return checks, skipped

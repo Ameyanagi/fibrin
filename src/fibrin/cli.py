@@ -111,6 +111,19 @@ def parser() -> argparse.ArgumentParser:
         if cmd in ("test", "verify"):
             p.add_argument("--runner", choices=("auto", "pytest", "unittest"), default="auto")
         if cmd == "verify":
+            p.add_argument(
+                "--bindings",
+                action="store_true",
+                help="compare service-free functions with direct Blood calls",
+            )
+            p.add_argument(
+                "--binding",
+                dest="bindings_named",
+                action="append",
+                default=[],
+                metavar="NAME",
+                help="verify this Python function (repeatable)",
+            )
             p.add_argument("--blood-only", action="store_true", help="skip wheel and Python tests")
             p.add_argument("--engine", choices=("auto", "native", "vm", "both"), default="auto")
             p.add_argument(
@@ -124,7 +137,9 @@ def parser() -> argparse.ArgumentParser:
             select = p.add_mutually_exclusive_group()
             select.add_argument("--seed", metavar="N", type=int, help="run one Blood seed")
             select.add_argument("--seeds", metavar="[START:]COUNT", help="sweep Blood seeds")
-            select.add_argument("--trials", metavar="N", type=int, help="set Blood test trials")
+            p.add_argument(
+                "--trials", metavar="N", type=int, help="set trials per binding or Blood test"
+            )
             select.add_argument("--replay", metavar="TOKEN", help="replay a Blood test failure")
             select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
@@ -191,17 +206,32 @@ def _install(target: Target, project: Project, archive: Path, no_deps: bool) -> 
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
+    if opts.trials is not None and (
+        opts.replay
+        or opts.fuzz
+        or opts.seeds
+        or (opts.seed is not None and not (opts.bindings or opts.bindings_named))
+    ):
+        raise FibrinError("use --trials and --seed together only for --bindings")
     if opts.replay and opts.filters:
         raise FibrinError("--replay identifies one Blood test. Remove -k to replay it")
+    replay = opts.replay if opts.replay and opts.replay.startswith("fb1_") else None
+    bindings = bool(opts.bindings or opts.bindings_named or replay)
+    if bindings and (opts.blood_only or opts.fuzz or opts.seeds or (opts.replay and not replay)):
+        raise FibrinError("use --bindings with --seed, --trials or a Fibrin replay token")
+    if replay and (opts.bindings_named or extra or opts.runner != "auto"):
+        raise FibrinError("a Fibrin replay selects one binding and does not run Python tests")
     spec = build.generate()
     build.blood("check")
     print(f"Checked {spec.name} ({len(spec.functions)} bindings)", flush=True)
     selection = [arg for text in opts.filters for arg in ("-k", text)]
     for option in ("seed", "seeds", "trials", "replay", "fuzz"):
+        if bindings and option in ("seed", "trials", "replay"):
+            continue
         value = getattr(opts, option)
         if value is not None:
             selection.extend([f"--{option}", str(value)])
-    if opts.blood_only or selection or opts.engine != "auto" or build.has_tests():
+    if not replay and (opts.blood_only or selection or opts.engine != "auto" or build.has_tests()):
         engines = ("native", "vm") if opts.engine == "both" else (opts.engine,)
         for engine in engines:
             args = [] if engine == "auto" else ["--engine", engine]
@@ -209,11 +239,26 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
                 args.append("--release")
             result = build.blood("test", *args, *selection, quiet=True)
             print(f"Blood ({engine}) {result.strip()}", flush=True)
-    else:
+    elif not replay:
         print("No Blood tests found", flush=True)
     if opts.blood_only:
         return 0
     path = wheel_from_build(build, target, build.work / "dist")
+    if bindings:
+        from .verification import verify_bindings
+
+        verify_bindings(
+            build,
+            spec,
+            path,
+            target,
+            opts.bindings_named,
+            opts.seed or 0,
+            opts.trials if opts.trials is not None else 24,
+            replay,
+        )
+        if replay:
+            return 0
     return test_wheel(build.project, target, path, opts.runner, extra, allow_smoke=True)
 
 
