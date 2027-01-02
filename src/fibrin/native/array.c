@@ -135,7 +135,7 @@ static PyObject *dimensions(const Py_ssize_t *items, int rank) {
 }
 
 /* Each successful export is owned by the frame, including on error, trap
- * and re-entry. Finish the Python callbacks before computing any spans. */
+ * and re-entry. Finish Python callbacks before computing the final spans. */
 int fb_request(FbSpan *span, FbRef obj, bool write, const char *where) {
     PyObject *value = obj ? fb_lookup(obj) : NULL;
     if (!value) return -1;
@@ -151,11 +151,15 @@ int fb_request(FbSpan *span, FbRef obj, bool write, const char *where) {
     return span->view ? 0 : -1;
 }
 
+bool fb_needs_output(size_t arg) {
+    return !fb_provided(arg) || fb_frame->args[arg] == Py_None;
+}
+
 /* Allocate only when out is omitted. Zero initialization also gives kernels
  * that write just part of the result deterministic, non-sensitive values. */
 FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const char *where) {
-    FbRef result = fb_provided(arg) ? fb_arg(arg) : 0;
-    if (!result || fb_lookup(result) == Py_None) {
+    FbRef result;
+    if (fb_needs_output(arg)) {
         PyObject *numpy = PyImport_ImportModule("numpy");
         if (!numpy) return 0;
         PyObject *shape = dimensions(like->view->shape, like->view->ndim);
@@ -164,6 +168,8 @@ FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const
         Py_DECREF(numpy);
         if (!zeros) return 0;
         result = fb_keep(zeros);
+    } else {
+        result = fb_arg(arg);
     }
     if (!result || fb_request(span, result, true, where) < 0) return 0;
     Py_buffer *v = span->view, *source = like->view;

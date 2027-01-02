@@ -171,6 +171,7 @@ FbRef fb_arg(uint64_t i);
 bool fb_provided(uint64_t i);
 FbRef fb_buffer(FbRef ref, bool writable);
 int fb_request(FbSpan *span, FbRef obj, bool write, const char *where);
+bool fb_needs_output(size_t arg);
 FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const char *where);
 int fb_lend(FbSpan *spans, size_t index, const char *dtype, size_t alignment, bool nd, bool strided,
             FbLayout *layout);

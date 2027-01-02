@@ -45,6 +45,25 @@ def test_output_identity_and_ownership(arrays):
         np.testing.assert_equal(arrays.amplify_into(x, 1, out=None), expected)
 
 
+def test_bad_inputs_fail_before_allocating_output(arrays, monkeypatch):
+    np = pytest.importorskip("numpy")
+    storage = array("f", [1, 2])
+    noncontiguous = np.arange(12.0)[::2]
+    fractional_stride = np.ndarray((2, 2), dtype="f8", strides=(17, 8), buffer=bytearray(48))
+
+    def unexpected_allocation(*args, **kwargs):
+        pytest.fail("allocated a result for invalid input")
+
+    monkeypatch.setattr(np, "zeros", unexpected_allocation)
+    with pytest.raises(TypeError, match=r"amplify_into\(x\).*float64.*float32"):
+        arrays.amplify_into(storage, 2)
+    storage.append(3)
+    with pytest.raises(BufferError, match="C-contiguous"):
+        arrays.amplify_into(noncontiguous, 2, out=None)
+    with pytest.raises(BufferError, match="whole-element strides"):
+        arrays.materialize(fractional_stride)
+
+
 def test_strided_reads_keep_logical_order_and_negative_indices(arrays):
     np = pytest.importorskip("numpy")
     data = np.arange(48.0).reshape(6, 8)

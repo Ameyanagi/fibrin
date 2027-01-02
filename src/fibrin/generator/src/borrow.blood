@@ -131,6 +131,10 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
             let where_name = c_string("${f.name}(${p.name})")
             if f.output_like == i.to_i64() { like = j }
             if f.output_like >= 0 && i + 1 == f.args.len() {
+                // Reject invalid inputs before allocating a potentially large
+                // result. NumPy and buffer hooks can run Python, so recompute
+                // all spans after the output export, just as for supplied out.
+                loans.push("    if (fb_needs_output($i)) {\n$checks    }\n")
                 loans.push("    FbRef output = fb_output(&views[$j], $i, &views[$like], \"$dtype\", $where_name);\n    if (!output) return 0;\n")
             } else {
                 loans.push("    if (fb_request(&views[$j], fb_arg($i), $write, $where_name) < 0) return 0;\n")
