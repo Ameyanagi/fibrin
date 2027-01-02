@@ -109,6 +109,7 @@ class SequenceRun:
                 options = wheel_options(b)
                 options.update(
                     mode="construct" if constructing else "method",
+                    return_self=b.fn.inplace and b.result.element == "()" and not b.returns_result,
                     case=data,
                     observe=self.observations,
                     name=machine.name if constructing else b.fn.name,

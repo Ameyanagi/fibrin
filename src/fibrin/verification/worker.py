@@ -327,6 +327,10 @@ class Wheel:
             if request["mode"] == "construct":
                 self.instance = result
                 result = None
+            elif request.get("return_self"):
+                if result is not self.instance:
+                    response["problem"] = f"{request['name']} did not return the same object"
+                result = None
             if output_index >= 0:
                 if dest is not None and dest is not result:
                     response["problem"] = "out did not return the supplied object"

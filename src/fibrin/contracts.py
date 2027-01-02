@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import operator
 from collections import defaultdict
 from pathlib import Path
 
@@ -105,6 +104,8 @@ def _parameter(m: Module, p: Param, fn: Function) -> dict:
 
 def _raises(m: Module, fn: Function) -> list[str]:
     result = set()
+    if fn.kind == "method" and fn.name == "__next__" and m.types[fn.result].kind == "Option":
+        result.add("StopIteration")
     for name in [*fn.failures, *_results(m, fn.result)]:
         error = next((e for e in m.exceptions if e.symbol == name), None)
         if name == "py.Error":
@@ -128,12 +129,7 @@ def _signature(m: Module, fn: Function) -> dict:
         result = {"type": "Self"}
     elif fn.receiver == "record" and fn.name == "__getnewargs_ex__":
         result = {"type": "tuple[tuple[()], dict[str, Any]]"}
-    elif (
-        kind == "method"
-        and fn.name.startswith("__i")
-        and hasattr(operator, fn.name)
-        and m.types[fn.result].kind == "()"
-    ):
+    elif fn.inplace and m.types[fn.result].kind == "()":
         result = {"type": "Self"}
     elif fn.output_like >= 0:
         dtype = _ARRAY_DTYPES[fn.args[-1].view]
@@ -143,7 +139,7 @@ def _signature(m: Module, fn: Function) -> dict:
             "shape_like": fn.args[fn.output_like].name,
             "allocated_dtype": dtype,
         }
-    elif fn.name == "__next__" and m.types[fn.result].kind == "Option":
+    elif kind == "method" and fn.name == "__next__" and m.types[fn.result].kind == "Option":
         result = _value(m, m.types[fn.result].children[0])
     return {
         "kind": kind,

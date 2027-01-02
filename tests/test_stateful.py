@@ -167,3 +167,43 @@ def test_explicit_unsupported_method_fails(account, capfd):
     config.write_text(config.read_text().replace('"reject"', '"rejected"'))
     assert main(["verify", str(account), "--offline", "--binding", "Counter"]) == 1
     assert "unknown instance method 'rejected'" in capfd.readouterr().err
+
+
+def test_iteration_end_and_inplace_identity(tmp_path, capfd):
+    root = create(tmp_path / "protocols")
+    (root / "tests/test_add.py").unlink()
+    (root / "src/lib.blood").write_text(
+        "pub struct Countdown { current: i64 }\n"
+        "pub fn Countdown.__next__(mut c: Countdown) -> Option<i64> {\n"
+        "    if c.current <= 0 { return .None }\n"
+        "    c.current -= 1\n"
+        "    .Some(c.current + 1)\n"
+        "}\n"
+        "pub fn Countdown.__iadd__(mut c: Countdown, value: i64) { c.current += value }\n"
+    )
+    with (root / "pyproject.toml").open("a") as config:
+        config.write(
+            '\n[tool.fibrin.verify.Countdown]\nreference = "tests/reference.py:Countdown"\n'
+            'methods = ["__next__", "__iadd__"]\nsteps = 4\n'
+        )
+    reference = root / "tests/reference.py"
+    model = (
+        "class Countdown:\n"
+        "    def __init__(self, current): self.current = current\n"
+        "    def __next__(self):\n"
+        "        if self.current <= 0: raise StopIteration\n"
+        "        self.current -= 1\n"
+        "        return self.current + 1\n"
+        "    def __iadd__(self, value):\n"
+        "        self.current += value\n"
+        "        return self\n"
+    )
+    reference.write_text(model)
+    cmd = ["verify", str(root), "--offline", "--bindings", "--trials", "3"]
+    assert main(cmd) == 0
+    reference.write_text(model.replace("raise StopIteration", "return None"))
+    assert main(cmd) == 1
+    assert "expected StopIteration" in capfd.readouterr().err
+    reference.write_text(model.replace("return self\n", "return None\n"))
+    assert main(cmd) == 1
+    assert "__iadd__ did not return the same object" in capfd.readouterr().err

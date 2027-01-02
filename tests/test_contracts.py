@@ -245,6 +245,7 @@ def test_inspect_constructors_and_operators(tmp_path, capfd):
     data = snapshot(ROOT / "tests/fixtures/core", capfd)
     assert data["functions"]["Number.__iadd__"][0]["returns"]["type"] == "Self"
     assert data["functions"]["Countdown.__next__"][0]["returns"]["type"] == "int"
+    assert "StopIteration" in data["functions"]["Countdown.__next__"][0]["raises"]
     path = tmp_path / "api.json"
     path.write_text(json.dumps(data))
     assert api_diff.read(path) == data

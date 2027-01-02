@@ -130,6 +130,9 @@ result and all public data fields against a direct Blood execution of the
 sequence so far. A declared failure commits the receiver's changes. A trap
 must preserve its previous state. The next method sees that same object.
 A constructor failure is checked and ends the current sequence.
+For iterators, `.None` from `__next__` must raise Python's `StopIteration`.
+An in-place operator such as `__iadd__` with a Blood unit result must
+return the original Python object.
 
 Add `reference = "tests/reference.py:Counter"` to check an independent
 Python class with the same constructor, methods, exception fields and

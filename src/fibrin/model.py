@@ -76,6 +76,26 @@ class Function:
     overload: bool = False
     overloads: list[int] = field(default_factory=list)
 
+    @property
+    def inplace(self) -> bool:
+        # Mirror the numeric slot names in generator/src/protocols.blood.
+        return self.kind == "method" and self.name in {
+            "__iadd__",
+            "__isub__",
+            "__imul__",
+            "__imatmul__",
+            "__itruediv__",
+            "__ifloordiv__",
+            "__imod__",
+            "__idivmod__",
+            "__ilshift__",
+            "__irshift__",
+            "__iand__",
+            "__ior__",
+            "__ixor__",
+            "__ipow__",
+        }
+
 
 @dataclass
 class TracedField:

@@ -202,6 +202,16 @@ def compare(b: Binding, expected: dict, got: dict, module: str | None) -> str | 
                 return f"{name}.{field} expected {value!r}, got {actual!r}"
         return None
     value = json.loads(reply[1])
+    if (
+        b.fn.kind == "method"
+        and b.fn.name == "__next__"
+        and b.result.kind == "option"
+        and not b.returns_result
+        and value is None
+    ):
+        if err.get("name") != "StopIteration":
+            return f"expected StopIteration, got {err.get('name', 'a return value')}"
+        return None
     if b.result.kind == "array":
         value = list(map(json.loads, value))
         shape, items = value
