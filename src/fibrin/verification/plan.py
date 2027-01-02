@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import asdict, dataclass
 
 from ..compiler import Build
@@ -109,7 +108,7 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
     decl = parse_signature(signature)
     if decl.needs or fn.providers or fn.services:
         raise ValueError("requires services")
-    if re.search(r"\brequires\b", signature):
+    if decl.has_precondition:
         raise ValueError("has an input precondition")
     if any(a.kind in ("args", "kwargs") for a in fn.args):
         raise ValueError("variadic signature")

@@ -7,6 +7,7 @@ import ctypes
 import importlib
 import importlib.util
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -76,7 +77,17 @@ class Oracle:
 
 
 def _bits(value: float, ty: str) -> int:
-    return int.from_bytes(struct.pack("<" + CODES[ty], value), "little")
+    # Packing to f32 alone can conceal a wrong Python result by rounding it
+    # to the same bits as the reference. The adapter must widen exactly.
+    if type(value) is not float:
+        raise ValueError(f"expected a Python float for {ty}, got {value!r}")
+    try:
+        packed = struct.pack("<" + CODES[ty], value)
+    except OverflowError as exc:
+        raise ValueError(f"{value!r} is outside the range of {ty}") from exc
+    if ty == "f32" and not math.isnan(value) and struct.unpack("<f", packed)[0] != value:
+        raise ValueError(f"expected an exactly widened f32, got {value!r}")
+    return int.from_bytes(packed, "little")
 
 
 def _number(bits: Any, ty: str) -> float | complex:
@@ -295,7 +306,10 @@ class Wheel:
                 result = None
             spec = request["result"]
             response["type"] = type(result).__name__
-            response["value"] = _value(result, spec)
+            try:
+                response["value"] = _value(result, spec)
+            except ValueError as exc:
+                response["problem"] = str(exc)
             if spec["kind"] == "array" and result is not None:
                 response["dtype"] = result.dtype.str[1:]
                 if not result.flags.c_contiguous or not result.dtype.isnative:

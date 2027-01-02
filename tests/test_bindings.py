@@ -108,6 +108,55 @@ def test_errors_and_skipped_exports(capfd, errors):
     assert "cannot verify callback_result" in capfd.readouterr().err
 
 
+def test_preconditions_ignore_quoted_defaults(tmp_path, capfd):
+    root = create(tmp_path / "contracts")
+    (root / "tests/test_add.py").unlink()
+    (root / "tests").rmdir()
+    (root / "src/lib.blood").write_text(
+        'pub fn echo(text: str = "requires") -> str { text.clone() }\n'
+        "pub fn limited(x: i64) -> i64 requires x < 12 { x }\n"
+    )
+    assert main(["verify", str(root), "--offline", "--bindings"]) == 0
+    out = capfd.readouterr().out
+    assert "echo passed 24 cases" in out
+    assert "limited (has an input precondition)" in out
+
+
+def test_f32_results_must_already_be_exactly_widened(tmp_path):
+    # Simulate an adapter returning a Python double that rounds to the right f32.
+    (tmp_path / "floats.py").write_text(
+        "def rounded(): return 0.1\n"
+        "def vector(): return [1.0, 0.1]\n"
+        "def overflow(): return 1e120\n"
+        "def missing(): return None\n"
+        "def valid(): return [0.10000000149011612, -0.0, float('inf'), float('nan')]\n"
+    )
+    worker = Worker(sys.executable, "wheel", str(tmp_path), "floats", "")
+
+    def call(name, kind):
+        return worker.request(
+            mode="call",
+            name=name,
+            case={},
+            args=[],
+            output=-1,
+            fields=[],
+            result={"kind": kind, "element": "f32"},
+        )
+
+    try:
+        for kind in ("scalar", "option", "vector"):
+            result = call("vector" if kind == "vector" else "rounded", kind)
+            assert "f32" in result["problem"] and "0.1" in result["problem"]
+        assert "f32" in call("overflow", "scalar")["problem"]
+        assert call("missing", "option")["value"] is None
+        values = call("valid", "vector")["value"]
+        assert values[:3] == [0x3DCCCCCD, 0x80000000, 0x7F800000]
+        assert values[3] & 0x7FFFFFFF > 0x7F800000
+    finally:
+        worker.close()
+
+
 def test_verify_mutations_shapes_views_and_rejections(capfd):
     pytest.importorskip("numpy")
     names = [

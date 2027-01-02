@@ -37,6 +37,12 @@ def test_parse_nested_signature():
     assert parse_signature("fn lab.escaped(r#class: str)").params[0].name == "class_"
 
 
+def test_preconditions_are_contract_clauses():
+    sig = r'pub fn f(s: str = "a \"requires\" )") -> str ensures { r => r != "requires" }'
+    assert not parse_signature(sig).has_precondition
+    assert parse_signature(sig + " requires s.len < 4").has_precondition
+
+
 def test_directives_accept_flags_in_any_order():
     doc, opts = directives(
         """First line.

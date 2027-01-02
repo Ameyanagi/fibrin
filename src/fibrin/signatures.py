@@ -56,6 +56,10 @@ def split_top(text: str, delimiter: str = ",") -> list[str]:
         elif char == delimiter and not close:
             parts.append(text[start:i].strip())
             start = i + 1
+            if delimiter == ")":
+                # Only the parameters are types and defaults. A trailing
+                # contract can contain comparisons such as x < 12.
+                break
     if quote or close:
         raise FibrinError(f"unbalanced type or default in {text!r}")
     if tail := text[start:].strip():
@@ -140,6 +144,7 @@ class Declaration:
     result: str
     needs: list[str]
     failures: list[str]
+    has_precondition: bool
 
 
 def parse_signature(sig: str) -> Declaration:
@@ -168,6 +173,9 @@ def parse_signature(sig: str) -> Declaration:
         ty, _, default = rhs.partition("=")
         params.append(RawParam(python_name(lhs_parts[-1]), ty.strip(), mode, default.strip()))
     tail = parts[1] if len(parts) > 1 else ""
+    # A postcondition can itself contain a string such as "requires".
+    tail = re.sub(r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """, "", tail, flags=re.X)
+    has_precondition = re.search(r"\brequires\b", tail) is not None
     tail = re.split(r"\b(?:requires|ensures)\b", tail, maxsplit=1)[0].strip()
     result = re.split(r"\b(?:needs|fails|from)\b", tail, maxsplit=1)[0].strip()
     if result and not result.startswith("->"):
@@ -178,7 +186,11 @@ def parse_signature(sig: str) -> Declaration:
         return split_top(m.group(1)) if m else []
 
     return Declaration(
-        params, result.removeprefix("->").strip() or "()", row("needs"), row("fails")
+        params,
+        result.removeprefix("->").strip() or "()",
+        row("needs"),
+        row("fails"),
+        has_precondition,
     )
 
 
