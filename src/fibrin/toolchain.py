@@ -110,7 +110,13 @@ def cc_command() -> list[str]:
 
 def blood_env(version: str, offline: bool = False) -> dict[str, str]:
     env = dict(os.environ)
-    env.setdefault("BLOOD_TOOLCHAIN", version)
+    requested = env.get("BLOOD_TOOLCHAIN", version)
+    if requested not in (version, "v" + version, "local"):
+        raise FibrinError(
+            f"BLOOD_TOOLCHAIN={requested} conflicts with Blood {version}. Unset BLOOD_TOOLCHAIN to use the project pin."
+        )
+    if requested != "local":
+        env["BLOOD_TOOLCHAIN"] = version
     env.setdefault("BLOOD_TOOLCHAIN_AUTO", "0")
     env.setdefault("BLOOD_JOBS", "2")
     env.setdefault("BLOOD_CPU", "generic")
@@ -144,6 +150,8 @@ class Target:
             raise FibrinError("this build requires CPython 3.11 or newer")
         if target.platform not in ("linux", "darwin") or target.platform != sys.platform:
             raise FibrinError("the Blood static-library target must be native Linux or macOS")
+        if target.platform == "darwin" and target.machine != "arm64":
+            raise FibrinError("Blood static libraries on macOS require Apple Silicon (arm64)")
         if target.machine != platform.machine() or target.machine not in (
             "x86_64",
             "aarch64",

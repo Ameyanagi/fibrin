@@ -103,13 +103,16 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
     let views = 0u64
     for p in f.args { if !p.view.is_empty() { views += 1 } }
     out.push("static FbRef borrow_$index(void) {\n    FbSpan views[$views];\n")
+    // __float__ and __index__ may run arbitrary Python. Finish every scalar
+    // conversion before requesting any exports, regardless of argument order.
+    let loans = ""
     let j = 0u64
     for i in 0..f.args.len() {
         let p = f.args[i]
         if !p.view.is_empty() {
             let dtype = format_code(p.view)
             let write = p.mode == "mut"
-            out.push("    if (fb_lend(views, $j, $i, \"$dtype\", _Alignof(${c_scalar(p.view)}), $write) < 0) return 0;\n")
+            loans.push("    if (fb_lend(views, $j, $i, \"$dtype\", _Alignof(${c_scalar(p.view)}), $write) < 0) return 0;\n")
             append_arg(mut args, "views[$j].data, views[$j].count")
             j += 1
         } else {
@@ -127,6 +130,7 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
             else { append_arg(mut args, "(${c_scalar(ty)})a$i.${code[0..1]}") }
         }
     }
+    out.push(loans)
     let pair = ret == "py.Complex"
     if pair {
         out.push("    FbComplex result = {0};\n")

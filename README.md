@@ -186,9 +186,9 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin sdist` | Create only the source distribution |
 | `fibrin publish --dry-run` | Build release artifacts locally and run Twine checks when available |
 | `fibrin run` and `fibrin embed` | Run or compile a program embedding Python |
-| `fibrin doctor` | Inspect interpreter, headers and compilers |
+| `fibrin doctor [PATH] --probe` | Check the selected toolchain and ABI, build offline and import the extension |
 
-The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects currently reference Fibrin's Git branch for isolated builds. Pin a tested commit for reproducible builds.
+The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects pin the installed Fibrin version or Git revision and Blood toolchain.
 
 For multi-interpreter builds, mixed projects, portable Linux wheels and Python build settings, see [Build and distribute an extension](docs/packaging.md).
 

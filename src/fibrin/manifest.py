@@ -34,18 +34,20 @@ def _fields(path: Path, text: str, fields: tuple[str, ...]) -> Iterable[_Field]:
     matches = [m for m in _TOKENS.finditer(text) if not m[0].startswith("//")]
     tokens = [m[0] for m in matches]
     depth = 0
-    section = ""
+    sections = [""]
     for i, key in enumerate(tokens[:-2]):
         if key == "{":
             depth += 1
+            sections.append(sections[-1])
             if i >= 3 and tokens[i - 1] == "Link" and tokens[i - 2] == ":":
-                section = tokens[i - 3]
+                sections[-1] = tokens[i - 3]
         elif key == "}":
             depth -= 1
-            section = ""
+            if len(sections) > 1:
+                sections.pop()
         if key not in fields or tokens[i + 1] != ":":
             continue
-        if key == "name" and depth != 1:
+        if key in ("name", "toolchain") and depth != 1:
             continue
         start = end = i + 2
         if tokens[start] == "[":
@@ -68,7 +70,9 @@ def _fields(path: Path, text: str, fields: tuple[str, ...]) -> Iterable[_Field]:
                 raise FibrinError(f"{path}: expected a nonempty string in {key}")
             values.append(value)
         if values:
-            yield _Field(key, tuple(values), matches[start].start(), matches[end].end(), section)
+            yield _Field(
+                key, tuple(values), matches[start].start(), matches[end].end(), sections[-1]
+            )
 
 
 def _paths(manifest: Path, *fields: str) -> dict[str, list[str]]:
@@ -133,14 +137,30 @@ def source_directory(manifest: Path) -> Path:
     return src if src.is_dir() else manifest.parent
 
 
-def _workspace(project: Project, manifest: Path) -> Path | None:
+def _workspace(root: Path, manifest: Path) -> Path | None:
     for directory in manifest.parents:
         path = directory / "workspace.blood"
         if path.is_file():
-            return contained(project.root, path.relative_to(project.root))
-        if directory == project.root:
+            return contained(root, path.relative_to(root))
+        if directory == root:
             break
     return None
+
+
+def pinned_toolchain(root: Path, manifest: Path) -> tuple[str, str] | None:
+    """Read only the selected member and its enclosing workspace."""
+    pin = None
+    for path in (_workspace(root, manifest), manifest):
+        if path is None:
+            continue
+        for version in _paths(path, "toolchain").get("toolchain", []):
+            source = path.relative_to(root).as_posix()
+            if pin and pin[0] != version:
+                raise FibrinError(
+                    f"Blood toolchain mismatch: {pin[1]} pins {pin[0]}, {source} pins {version}"
+                )
+            pin = version, source
+    return pin
 
 
 def _members(root: Path, workspace: Path) -> set[Path]:
@@ -176,7 +196,7 @@ class Layout:
         if not selected:
             return cls()
         root = project.root
-        workspace = _workspace(project, selected)
+        workspace = _workspace(root, selected)
         base = workspace.parent if workspace else selected.parent
         members = _members(root, workspace) if workspace else {selected}
         if selected not in members:

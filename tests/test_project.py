@@ -38,6 +38,7 @@ def test_new_and_init_do_not_replace_sources(tmp_path):
         ('explicit = "yes"', "bool"),
         ('rich-errors = "yes"', "bool"),
         ('toolchain = "latest"', "toolchain"),
+        ('test-runner = "maybe"', "test-runner"),
         ('include = ["../private/*"]', "project-relative"),
         ("include = [1]", "glob strings"),
         ('native-inputs = ["../private/*.inc"]', "project-relative"),
@@ -50,8 +51,8 @@ def test_new_and_init_do_not_replace_sources(tmp_path):
 )
 def test_bad_settings(tmp_path, setting, error):
     root = create(tmp_path / "demo")
-    with (root / "pyproject.toml").open("a") as stream:
-        stream.write(f"\n[tool.fibrin]\n{setting}\n")
+    config = root / "pyproject.toml"
+    config.write_text(config.read_text().split("[tool.fibrin]")[0] + f"[tool.fibrin]\n{setting}\n")
     with pytest.raises(FibrinError, match=error):
         Project.load(root)
 

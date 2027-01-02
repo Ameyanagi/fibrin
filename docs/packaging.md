@@ -94,7 +94,8 @@ include = ["tests", "docs/*.md"]
 | `namespace` | Blood namespace to scan for exported declarations. |
 | `source` | A Blood file or directory. Defaults to `src`, or the selected package's source directory. |
 | `python-source` | Directory of Python packages. Defaults to `python`. |
-| `toolchain` | Blood toolchain version. |
+| `toolchain` | Blood version. Fibrin inherits the workspace or package pin when present. Conflicting pins are errors. |
+| `test-runner` | Python test runner. Choose `auto`, `pytest` or `unittest`. |
 | `manifest-path` | Select a `package.blood` containing FFI permission for `fb_*` symbols. |
 | `native-inputs` | Extra project-relative file patterns to stage for native compilation and include in the source distribution. Requires `manifest-path`. |
 | `doc` | Override the extension module docstring. |
@@ -151,6 +152,12 @@ On Linux, compile native C dependencies with `-fPIC` in the appropriate `c_flags
 For example, a C source file using zlib can declare `common: Link { c_sources: ["native/codec.c"], libs: ["z"] }` inside `Ffi`. Blood compiles the C source into its archive. Fibrin passes the selected workspace packages' required libraries, search directories, platform frameworks and native linker flags to the final link. Declare platform-specific dependencies in `linux` or `macos`. Provide system libraries on the build host. For a package-local `libs: ["codec"]` and `lib_dirs: ["vendor"]`, the source distribution includes `vendor/libcodec.a` if present. Prebuilt archives must match the target platform and be suitable for linking into a shared object.
 
 For a workspace, put `pyproject.toml` at or above `workspace.blood` and point `manifest-path` at the member to export. Keep the toolchain selection and `package.lock` at the workspace root. The build and source distribution preserve member paths, including sibling `.Path` dependencies and `members` patterns such as `"libs/*"`. Fibrin uses the selected package's `src` setting, then a `src/` subdirectory if present, then its own directory. Set `source` explicitly to limit the exported package to a file or subtree. The [workspace test](../tests/test_manifest.py) builds a wheel from an unpacked source archive and calls Blood, C and filesystem functions.
+
+## Check the toolchain
+
+Run `fibrin doctor [path]` to see the project’s Python ABI, wheel tag before any platform repair, and the source of the Blood pin. Add `--probe` to build offline and import the result or `--json` for a structured report. If your shell selects a different Blood version, unset `BLOOD_TOOLCHAIN`. Install the project version with `blood toolchain install 0.0.30` on Linux or macOS.
+
+New projects pin Fibrin to its exact release version. An installation from the Fibrin Git repository uses the recorded commit instead. When developing against a local checkout, install that checkout in the build environment and use `--no-build-isolation` for pip builds.
 
 ## Reproducibility and release checks
 

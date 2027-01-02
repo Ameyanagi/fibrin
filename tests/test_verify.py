@@ -99,3 +99,82 @@ def test_array_properties_when_verify_is_cached(engine, capfd):
     )
     out, _ = capfd.readouterr()
     assert "passed=2" in out and "squared length" in out
+
+
+def test_auto_runner_never_discards_pytest_functions(tmp_path, capfd):
+    import os
+    import venv
+
+    root = create(tmp_path / "mixed_tests")
+    clean = tmp_path / "clean"
+    venv.create(clean, with_pip=False)
+    exe = clean / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    command = ["verify", str(root), "--offline", "-i", str(exe)]
+    assert main(command) == 0
+    assert "Ran 2 tests" in capfd.readouterr().err
+    (root / "tests/test_extra.py").write_text("def test_broken():\n    assert False\n")
+    assert main(command) == 1
+    assert "pytest is required for tests/test_extra.py" in capfd.readouterr().err
+    (root / "tests/test_add.py").unlink()
+    assert main([*command, "--runner", "unittest"]) != 0
+    assert "no tests" in capfd.readouterr().err.lower()
+
+
+def test_discovery_suspicious_files(tmp_path):
+    from fibrin.testing import pytest_evidence, python_tests
+
+    root = create(tmp_path / "suite")
+    assert pytest_evidence(root, python_tests(root)) is None
+    for name, source in [
+        ("acme_test.py", "pass"),
+        ("test_demo.py", "class TestIgnored:\n    def test_it(self): pass"),
+        ("test_extra.py", "async def test_async(): pass"),
+        ("test_pytest.py", "import pytest"),
+        ("conftest.py", ""),
+    ]:
+        path = root / "tests" / name
+        path.write_text(source)
+        assert name in pytest_evidence(root, python_tests(root))
+        path.unlink()
+
+
+@pytest.mark.parametrize("namespace", ["", "namespace mapped\n"])
+def test_author_source_locations(tmp_path, namespace, capfd):
+    root = create(tmp_path / "mapped")
+    (root / "src/lib.blood").write_text(namespace + "pub fn bad() -> i64 { not_a_value }\n")
+    assert main(["check", str(root)]) == 1
+    line = 2 if namespace else 1
+    err = capfd.readouterr().err
+    assert "src/user/" not in err and f"src/lib.blood:{line}:" in err
+    assert f"{line} | pub fn bad()" in err
+    (root / "src/lib.blood").write_text("/// @py(borow)\npub fn bad() -> i64 { 1 }\n")
+    assert main(["check", str(root)]) == 1
+    err = capfd.readouterr().err
+    assert "src/lib.blood:2" in err and "mapped.bad" in err
+
+
+def test_scaffold_and_project_doctor(tmp_path, capfd, monkeypatch):
+    import json
+    import tomllib
+
+    from fibrin import __version__
+    from fibrin.project import TOOLCHAIN
+    from fibrin.toolchain import Target
+
+    root = create(tmp_path / "inspect_me")
+    config = root / "pyproject.toml"
+    data = tomllib.loads(config.read_text())
+    assert data["tool"]["fibrin"]["toolchain"] == TOOLCHAIN
+    pin = data["build-system"]["requires"][0]
+    assert "@main" not in pin and (pin == f"fibrin=={__version__}" or ".git@" in pin)
+    config.write_text(config.read_text() + "abi3 = false\n")
+    monkeypatch.chdir(root)
+    assert main(["doctor", "--json", "--probe"]) == 0
+    report = json.loads(capfd.readouterr().out)
+    assert report["project"] == str(root)
+    assert report["blood"]["source"] == "pyproject.toml"
+    assert report["wheel"]["tag"] == Target.detect().tag(False)
+    assert report["probe"].endswith(report["wheel"]["tag"] + ".whl")
+    monkeypatch.setenv("BLOOD_TOOLCHAIN", "0.0.5")
+    assert main(["doctor", "--json"]) == 1
+    assert "BLOOD_TOOLCHAIN" in json.loads(capfd.readouterr().out)["error"]

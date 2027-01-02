@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from .diagnostics import SourceMap
 from .errors import FibrinError
 from .manifest import Layout, NativeLink
 from .model import Interface, Module
@@ -97,6 +98,10 @@ class Build:
     link_args: tuple[str, ...] = field(default=(), init=False)
 
     @cached_property
+    def locations(self) -> SourceMap:
+        return SourceMap(self.project.root, self.project.namespace)
+
+    @cached_property
     def layout(self) -> Layout:
         return Layout.resolve(self.project)
 
@@ -113,14 +118,17 @@ class Build:
     ) -> str:
         project = self.project
         env = blood_env(project.toolchain, self.offline or not project.manifest)
-        return run(
-            [blood_executable(), "--db", str(self.work / "store"), *args],
-            cwd=self.package,
-            env=env,
-            verbose=self.verbose,
-            quiet=quiet,
-            allowed_exit_codes=allowed_exit_codes,
-        )
+        try:
+            return run(
+                [blood_executable(), "--db", str(self.work / "store"), *args],
+                cwd=self.package,
+                env=env,
+                verbose=self.verbose,
+                quiet=quiet,
+                allowed_exit_codes=allowed_exit_codes,
+            )
+        except FibrinError as exc:
+            raise FibrinError(self.locations.rewrite(str(exc))) from exc
 
     def has_tests(self) -> bool:
         """Distinguish an untested package from a compiler or test discovery error."""
@@ -163,7 +171,15 @@ class Build:
             target = self.source / "user" / relative
             target.parent.mkdir(exist_ok=True, parents=True)
             text = original.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^\s*namespace\s+", text):
+            injected = not re.search(r"(?m)^\s*namespace\s+", text)
+            self.locations.track(
+                target,
+                original,
+                int(injected),
+                self.package,
+                self.work / "package" / self.layout.workspace,
+            )
+            if injected:
                 text = f"namespace {p.namespace}\n" + text
             target.write_text(text, encoding="utf-8")
 
@@ -277,9 +293,16 @@ class Build:
         spec = Module(
             p.module, p.namespace, str(p.metadata.version), p.doc, rich_errors=p.rich_errors
         )
-        return Interface(spec, p.explicit, host=p.manifest is not None, externs=self.externs).load(
-            items
-        )
+        self.locations.symbols = {key: entry["file"] for key, entry in entries.items()}
+        try:
+            return Interface(
+                spec, p.explicit, host=p.manifest is not None, externs=self.externs
+            ).load(items)
+        except FibrinError as exc:
+            name, _, reason = str(exc).partition(": ")
+            if name in entries:
+                raise FibrinError(self.locations.describe(name, reason)) from exc
+            raise
 
     def generate(self) -> Module:
         if self._generated is not None:
@@ -300,6 +323,7 @@ class Build:
         except SyntaxError as exc:
             raise FibrinError(f"invalid generated Python signature: {exc}") from exc
         shutil.copyfile(self.work / "bindings.blood", self.source / "fibrin_bindings.blood")
+        self.locations.adapters(self.work / "bindings.blood", [f.symbol for f in spec.functions])
         self._generated = spec
         return spec
 

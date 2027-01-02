@@ -32,6 +32,26 @@ def test_borrowed_slice_lifetime_and_aliases(arrays):
     raw.append(0)
 
 
+def test_scalars_can_run_python_before_borrow(arrays):
+    data = array.array("d", [1, 2])
+
+    class Factor:
+        def __float__(self):
+            # An active export would prevent this resize.
+            data.append(3)
+            return 2.0
+
+    arrays.scale_in_place(data, Factor())
+    assert data.tolist() == [2, 4, 6]
+
+    class Rejected:
+        def __float__(self):
+            raise ArithmeticError("scalar first")
+
+    with pytest.raises(ArithmeticError, match="scalar first"):
+        arrays.scale_in_place(None, Rejected())
+
+
 def test_trap_before_a_rejected_argument(arrays):
     a = array.array("q", [6, 12])
     with pytest.raises(ZeroDivisionError):

@@ -238,7 +238,11 @@ fn blood_adapter(m: Module) -> str {
     }
     emit_errors(m, mut out)
     emit_conversions(m, mut out)
-    for i in 0..m.functions.len() { emit_adapter(m, m.functions[i], i, mut out) }
+    for i in 0..m.functions.len() {
+        out.push("\n// fibrin binding $i\n")
+        emit_adapter(m, m.functions[i], i, mut out)
+    }
+    out.push("\n// end bindings\n")
     for i in 0..m.classes.len() {
         let cls = m.classes[i]
         if cls.shared && cls.parent < 0 {

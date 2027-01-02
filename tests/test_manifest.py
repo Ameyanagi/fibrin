@@ -369,3 +369,17 @@ pub fn run() -> i64 needs { py.Python, std.sys.Fs, Plus } fails { py.Error } {
     assert "caller.missing" in capfd.readouterr().err
     assert main(["run", "--entry", "count"]) == 1
     assert "must take no parameters" in capfd.readouterr().err
+
+
+def test_workspace_toolchain_conflicts_are_reported(workspace):
+    from fibrin.errors import FibrinError
+
+    project = Project.load(workspace)
+    assert project.toolchain_source == "workspace.blood"
+    pin = workspace / "workspace.blood"
+    pin.write_text(pin.read_text().replace("0.0.30", "0.0.28"))
+    assert Project.load(workspace).toolchain == "0.0.28"
+    config = workspace / "pyproject.toml"
+    config.write_text(config.read_text() + 'toolchain = "0.0.30"\n')
+    with pytest.raises(FibrinError, match="toolchain mismatch.*workspace.blood"):
+        Project.load(workspace)

@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
 from .compiler import Build, build_dir
 from .distribution import atomic_output, sdist, source_files, wheel, wheel_from_build, wheels
+from .doctor import doctor
 from .embedding import embed, script_project
 from .errors import FibrinError
-from .project import TOOLCHAIN, Project, cache_dir
+from .project import Project, cache_dir
 from .scaffold import create
-from .toolchain import Target, blood_env, blood_executable, cc_command, run
+from .testing import test_wheel
+from .toolchain import Target, run
 
 
 def _common(p: argparse.ArgumentParser, *, multiple: bool = False) -> None:
@@ -149,7 +151,12 @@ def parser() -> argparse.ArgumentParser:
         if cmd == "embed":
             p.add_argument("-o", "--out", type=Path, help="executable path")
     doctor = commands.add_parser("doctor", help="check the Python and native toolchains")
+    doctor.add_argument("path", nargs="?", type=Path, help="Fibrin project or pyproject.toml")
     doctor.add_argument("-i", "--interpreter", metavar="PYTHON")
+    doctor.add_argument("--json", action="store_true", help="emit a machine-readable report")
+    doctor.add_argument(
+        "--probe", action="store_true", help="build and import this project offline"
+    )
     return root
 
 
@@ -181,42 +188,6 @@ def _install(target: Target, project: Project, archive: Path, no_deps: bool) -> 
     return subprocess.call([*cmd, str(archive)])
 
 
-def _test(
-    project: Project,
-    target: Target,
-    archive: Path,
-    runner: str,
-    extra: list[str],
-    *,
-    smoke: bool = False,
-) -> int:
-    tree = archive.parent / "installed"
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(tree)
-    env = os.environ.copy()
-    # -P keeps a stale extension in the working directory from taking
-    # precedence over the newly built wheel.
-    env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (str(tree), str(project.root), env.get("PYTHONPATH")))
-    )
-    python = [target.executable, "-P"]
-    if smoke:
-        probe = "import importlib, sys; importlib.import_module(sys.argv[1])"
-        print(f"Checking import of {project.module} from the wheel", flush=True)
-        return subprocess.call([*python, "-c", probe, project.module], cwd=project.root, env=env)
-    if runner == "auto":
-        probe = "import importlib.util; print('pytest' if importlib.util.find_spec('pytest') else 'unittest')"
-        runner = run([*python, "-c", probe], cwd=project.root, env=env).strip()
-    if runner == "pytest":
-        # Pytest's default prepend mode can move the checkout ahead of the
-        # wheel when the tests themselves are a package.
-        args = ["pytest", "--import-mode=append"]
-    else:
-        start = "tests" if (project.root / "tests").is_dir() else "."
-        args = ["unittest", "discover", "-s", start]
-    return subprocess.call([*python, "-m", *args, *extra], cwd=project.root, env=env)
-
-
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
@@ -242,11 +213,8 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
         print("No Blood tests found", flush=True)
     if opts.blood_only:
         return 0
-    root = build.project.root
-    tests = (root / "tests").is_dir() or any(root.glob("test_*.py")) or any(root.glob("*_test.py"))
-    smoke = not tests and not extra and opts.runner == "auto"
     path = wheel_from_build(build, target, build.work / "dist")
-    return _test(build.project, target, path, opts.runner, extra, smoke=smoke)
+    return test_wheel(build.project, target, path, opts.runner, extra, allow_smoke=True)
 
 
 def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
@@ -281,14 +249,7 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         return 0
     target = _target(opts)
     if cmd == "doctor":
-        print(f"fibrin {__version__}")
-        print(f"{target.executable} ({target.tag(None)})")
-        target.headers()
-        print(
-            run([blood_executable(), "--version"], env=blood_env(TOOLCHAIN, offline=True)).strip()
-        )
-        print(run([*cc_command(), "--version"]).splitlines()[0])
-        return 0
+        return doctor(target, opts.path, machine=opts.json, probe=opts.probe)
 
     build_opts = dict(
         verbose=opts.verbose,
@@ -342,7 +303,7 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         with tempfile.TemporaryDirectory(dir=cache_dir(), prefix="dev-") as tmp:
             path = wheel(project, target, Path(tmp), editable=cmd == "develop", **build_opts)
             if cmd == "test":
-                return _test(project, target, path, opts.runner, extra)
+                return test_wheel(project, target, path, opts.runner, extra)
             return _install(target, project, path, opts.no_deps)
     if opts.compatibility is not None:
         project = replace(project, compatibility=opts.compatibility)
@@ -369,7 +330,10 @@ def main(args: list[str] | None = None) -> int:
     try:
         return dispatch(opts, extra)
     except (FibrinError, OSError) as exc:
-        print(f"fibrin: {exc}", file=sys.stderr)
+        if getattr(opts, "json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"fibrin: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
