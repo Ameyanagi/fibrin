@@ -1,11 +1,26 @@
+import tomllib
 from pathlib import Path
 
 import pytest
 
-from fibrin import backend
+from fibrin import __version__, backend
 from fibrin.errors import FibrinError
 from fibrin.project import Project, contained
 from fibrin.scaffold import create
+
+
+def test_version_pins_match_the_packaged_backend():
+    root = Path(__file__).resolve().parents[1]
+    metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert metadata["project"]["version"] == __version__
+    projects = [
+        root / "benchmarks/pyproject.toml",
+        *(root / "examples").glob("*/pyproject.toml"),
+        *(root / "tests/fixtures").glob("*/pyproject.toml"),
+    ]
+    for path in projects:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+        assert config["build-system"]["requires"] == [f"fibrin=={__version__}"], path
 
 
 def test_new_and_init_do_not_replace_sources(tmp_path):

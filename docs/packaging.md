@@ -196,6 +196,14 @@ python -m pip install twine abi3audit
 fibrin publish --dry-run
 ```
 
-The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. `fibrin publish --dry-run` builds release artifacts and runs Twine's strict checks when available. It uploads nothing. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
+The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
 
-Use `abi3audit --strict -v path/to/your.whl` with stable ABI wheels and test the installed wheel in a clean environment. Check the exact files you intend to publish. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.
+Use `fibrin build --validate` to check the exact wheel after any platform repair. Fibrin verifies archive paths and duplicates, the SHA-256 hashes and sizes in `RECORD`, distribution metadata, platform and ABI tags, the extension and its stub. It runs `abi3audit --strict` on stable wheels. Install `abi3audit` or Fibrin's `release` extra in the build environment. For every selected interpreter, Fibrin compiles the stub and imports the unpacked extension outside the checkout. Install the extension's runtime dependencies in those interpreters first. A failed check leaves existing output wheels intact.
+
+`fibrin publish --dry-run` includes those checks, builds the source distribution and runs Twine's strict checks when available. It uploads nothing. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.
+
+## Release Fibrin itself
+
+The [release workflow](../.github/workflows/release.yml) accepts version tags that exactly match the Python package version, such as `v0.2.0a1`. Keep the version in `pyproject.toml`, the package, examples and test projects in sync. Configure the `pypi` GitHub environment and [PyPI trusted publisher](https://docs.pypi.org/trusted-publishers/using-a-publisher/) for the repository, workflow `release.yml` and environment `pypi` before tagging.
+
+After CI passes, the workflow builds the Fibrin wheel from its source archive. It installs that wheel outside the checkout and uses it to create, verify, build and import a new extension. The only files published are the Fibrin source archive and the Python build tool wheel. The sample extension stays in the test job.

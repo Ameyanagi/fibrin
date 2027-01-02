@@ -1,6 +1,7 @@
 """Differential verification against real, independently built adapters."""
 
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -14,6 +15,24 @@ from fibrin.verification import cases
 from fibrin.verification.process import Worker
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(scope="module")
+def errors(tmp_path_factory):
+    # The oracle must also work without the external verify test dependency.
+    root = tmp_path_factory.mktemp("offline") / "errors"
+    shutil.copytree(
+        FIXTURES / "errors", root, ignore=shutil.ignore_patterns("*_tests.blood", "package.lock")
+    )
+    manifest = root / "package.blood"
+    manifest.write_text(
+        "".join(
+            line
+            for line in manifest.read_text().splitlines(keepends=True)
+            if "test_deps:" not in line
+        )
+    )
+    return root
 
 
 def _break_adapter(monkeypatch, before, after):
@@ -55,16 +74,16 @@ def test_dropped_argument_shrinks_and_replays(tmp_path, monkeypatch, capfd):
     assert "current function signature" in capfd.readouterr().err
 
 
-def test_wrong_error_detail_is_observable(monkeypatch, capfd):
+def test_wrong_error_detail_is_observable(monkeypatch, capfd, errors):
     _break_adapter(monkeypatch, "py.Detail.Int(e.r#code)", "py.Detail.Int(42)")
-    assert main(["verify", str(FIXTURES / "errors"), "--offline", "--binding", "count"]) == 1
+    assert main(["verify", str(errors), "--offline", "--binding", "count"]) == 1
     err = capfd.readouterr().err
     assert "InputError.code expected" in err and "got 42" in err
     assert "fibrin verify --replay fb1_" in err
 
 
-def test_errors_and_skipped_exports(capfd):
-    command = ["verify", str(FIXTURES / "errors"), "--offline"]
+def test_errors_and_skipped_exports(capfd, errors):
+    command = ["verify", str(errors), "--offline"]
     assert main([*command, "--bindings", "--seed", "0", "--trials", "24"]) == 0
     out = capfd.readouterr().out
     assert "callback_result (requires services)" in out

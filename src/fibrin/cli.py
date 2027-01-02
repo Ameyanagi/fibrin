@@ -109,6 +109,11 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("-o", "--out", type=Path, help="output directory (default: dist)")
         if cmd == "build":
             p.add_argument("--sdist", action="store_true", help="also build the source archive")
+            p.add_argument(
+                "--validate",
+                action="store_true",
+                help="check wheel contents, ABI and imports before writing output",
+            )
         if cmd in ("build", "check", "stubgen", "test", "develop"):
             p.add_argument("--no-cache", action="store_true", help="use a fresh development build")
         if cmd == "develop":
@@ -401,7 +406,9 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     elif cmd == "publish" and project.compatibility == "native":
         project = replace(project, compatibility="pypi")
     targets = [target, *(Target.detect(exe) for exe in (opts.interpreter or [])[1:])]
-    artifacts = wheels(project, targets, dest, **build_opts)
+    artifacts = wheels(
+        project, targets, dest, validate=cmd == "publish" or opts.validate, **build_opts
+    )
     if cmd == "publish" or opts.sdist:
         artifacts.append(sdist(project, dest))
     for artifact in artifacts:

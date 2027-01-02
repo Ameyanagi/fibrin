@@ -18,6 +18,8 @@ _IMPORT = """\
 import importlib, pathlib, sys
 tree = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(tree))
+stub = tree.joinpath(*sys.argv[2].split(".")).with_suffix(".pyi")
+compile(stub.read_bytes(), str(stub), "exec")
 mod = importlib.import_module(sys.argv[2])
 location = pathlib.Path(mod.__file__).resolve()
 if not location.is_relative_to(tree) or location.suffix not in (".so", ".pyd"):

@@ -186,9 +186,9 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin verify --bindings` | Also compare generated Python calls with direct Blood calls |
 | `fibrin develop` | Install into a virtual environment. Add `--watch` to rebuild after edits |
 | `fibrin clean` | Clear this project's development build cache |
-| `fibrin build -r --sdist` | Build an optimized wheel and source archive |
+| `fibrin build -r --sdist --validate` | Build an optimized wheel and source archive, then check the wheel on each selected interpreter |
 | `fibrin sdist` | Create only the source distribution |
-| `fibrin publish --dry-run` | Build release artifacts locally and run Twine checks when available |
+| `fibrin publish --dry-run` | Validate release artifacts locally without uploading |
 | `fibrin run` and `fibrin embed` | Run or compile a program embedding Python |
 | `fibrin doctor [PATH] --probe` | Check the selected toolchain and ABI, build offline and import the extension |
 

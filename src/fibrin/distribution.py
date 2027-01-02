@@ -264,7 +264,12 @@ def wheel(
 
 
 def wheels(
-    project: Project, targets: list[Target], dest: Path, **build_options: bool
+    project: Project,
+    targets: list[Target],
+    dest: Path,
+    *,
+    validate: bool = False,
+    **build_options: bool,
 ) -> list[Path]:
     """Compile Blood once, then link and package each distinct ABI."""
     distinct: dict[str, Target] = {}
@@ -275,11 +280,17 @@ def wheels(
         if tag not in distinct or target.version < distinct[tag].version:
             distinct[tag] = target
     with build_dir(project, **build_options) as build:
-        if len(distinct) == 1:
+        if len(distinct) == 1 and not validate:
             return [wheel_from_build(build, next(iter(distinct.values())), dest)]
         # Finish all compilations and audits before replacing any previous
         # artifacts that a user might already have in their output directory.
         staged = [wheel_from_build(build, t, build.work / "output") for t in distinct.values()]
+        if validate:
+            from .validation import validate_wheel
+
+            for tag, path in zip(distinct, staged, strict=True):
+                group = {t.executable: t for t in targets if t.tag(project.abi3) == tag}
+                validate_wheel(project, path, list(group.values()), verbose=build.verbose)
         for path in staged:
             with atomic_output(dest / path.name) as temp:
                 shutil.copyfile(path, temp)

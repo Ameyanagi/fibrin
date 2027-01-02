@@ -1,4 +1,4 @@
-include .clang-format .github/workflows/ci.yml mkdocs.yml tools/docs.py
+include .clang-format .github/workflows/*.yml mkdocs.yml tools/docs.py
 include docs/*.md docs/assets/*.css docs/assets/*.svg
 include benchmarks/pyproject.toml benchmarks/run.py benchmarks/src/*.blood
 include examples/*.blood examples/*/pyproject.toml examples/*/README.md
