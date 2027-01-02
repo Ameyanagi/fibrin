@@ -1,7 +1,7 @@
 # Verify a Python port
 
 This extension converts a frame number to an integer timestamp in nanoseconds.
-The first frame at 60 fps starts at 16,666,666 ns when rounded down. Rounding
+Frame 1 at 60 fps starts at 16,666,666 ns when rounded down. Rounding
 to the nearest integer gives 16,666,667 ns instead.
 
 Run these commands from the Fibrin repository with the current checkout installed.

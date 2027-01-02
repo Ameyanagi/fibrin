@@ -135,6 +135,7 @@ def test_reference_exceptions_and_mutations(tmp_path, capfd):
     assert main([*cmd, "--binding", "scale"]) == 1
     err = capfd.readouterr().err
     assert "writable buffer x differs" in err
+    assert "scale(x=np.array(" in err and "dtype=np.float64" in err
     assert err.count("None  x=[") == 3
 
 

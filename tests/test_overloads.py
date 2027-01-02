@@ -190,6 +190,7 @@ def test_each_specialization_verified_and_replayed(monkeypatch, capfd):
         assert main([*cmd, "--binding", "gain", "--trials", "4"]) == 1
         out, error = capfd.readouterr()
         assert "gain[float32] passed" in out
+        assert "dtype=np.float64" in error
         assert "writable buffer x differs" in error
         token = re.search("fb1_[a-zA-Z0-9_-]+", error)[0]
         assert main([*cmd, "--replay", token]) == 1

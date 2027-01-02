@@ -7,6 +7,7 @@ import reprlib
 from collections.abc import Callable
 from dataclasses import asdict
 
+from ..model import _ARRAY_DTYPES
 from . import cases
 from .plan import FLOATS, Binding
 from .process import Worker
@@ -43,9 +44,20 @@ def call_text(binding: Binding, data: dict) -> str:
             continue
         if binding.fn.output_like >= 0 and i == len(binding.args) - 1 and data["allocate"]:
             continue
-        value = reprlib.repr(display_value(p.element, data[f"a{i}"]))
-        if f"s{i}" in data:
-            value += f" (shape {data[f's{i}']})"
+        raw = data[f"a{i}"]
+        value = reprlib.repr(bytes(raw) if p.kind == "bytes" else display_value(p.element, raw))
+        if p.kind in {"slice", "array"}:
+            # Show the dtype that actually selected an overload. The replay
+            # also preserves exact layouts and storage flags for strided cases.
+            dtype = f"np.{_ARRAY_DTYPES[p.element]}"
+            shape = tuple(data[f"s{i}"])
+            array = f"np.array({value}, dtype={dtype})"
+            if p.layout == "view":
+                offset = data[f"o{i}"] * data[f"z{i}"]
+                strides = tuple(data[f"t{i}"])
+                value = f"np.ndarray({shape}, {dtype}, buffer={array}, offset={offset}, strides={strides})"
+            else:
+                value = array if shape == (len(raw),) else f"{array}.reshape({shape})"
         args.append(value if binding.fn.args[i].kind == "pos" else p.name + "=" + value)
     return f"{binding.fn.name}({', '.join(args)})"
 
