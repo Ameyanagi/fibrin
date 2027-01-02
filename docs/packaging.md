@@ -198,7 +198,11 @@ fibrin publish --dry-run
 
 The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
 
-Use `fibrin build --validate` to check the exact wheel after any platform repair. Fibrin verifies archive paths and duplicates, the SHA-256 hashes and sizes in `RECORD`, distribution metadata, platform and ABI tags, the extension and its stub. It runs `abi3audit --strict` on stable wheels. Install `abi3audit` or Fibrin's `release` extra in the build environment. For every selected interpreter, Fibrin compiles the stub and imports the unpacked extension outside the checkout. Install the extension's runtime dependencies in those interpreters first. A failed check leaves existing output wheels intact.
+Use `fibrin build --validate` to check the exact wheel after any platform repair. Fibrin verifies archive paths and duplicates, the SHA-256 hashes and sizes in `RECORD`, distribution metadata, platform and ABI tags, the extension and its stub. It runs `abi3audit --strict` on stable wheels. Install `abi3audit` or Fibrin's `release` extra in the build environment.
+
+On Linux and macOS, Fibrin uses `nm` or `llvm-nm` to check that the extension exports only the Python initializer. On macOS, `otool` checks the deployment target and, for `pypi`, rejects absolute dependencies outside system library locations. Windows shared libraries include native Blood exports. When `llvm-readobj` is available, Fibrin also checks the initializer in their export table.
+
+For every selected interpreter, Fibrin compiles the stub and imports the unpacked extension outside the checkout. Install the extension's runtime dependencies in those interpreters first. A failed check leaves existing output wheels intact.
 
 `fibrin publish --dry-run` includes those checks, builds the source distribution and runs Twine's strict checks when available. It uploads nothing. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.
 

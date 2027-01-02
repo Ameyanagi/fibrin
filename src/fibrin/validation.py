@@ -6,6 +6,7 @@ import base64
 import csv
 import hashlib
 import io
+import re
 import shutil
 import stat
 import tempfile
@@ -98,6 +99,11 @@ def _tags(project: Project, target: Target, tags: frozenset[Tag]) -> None:
     if (
         {(t.interpreter, t.abi) for t in tags} != {(t.interpreter, t.abi) for t in expected}
         or any(
+            project.compatibility.startswith(family) and not p.startswith(family)
+            for family in ("manylinux", "musllinux")
+            for p in platforms
+        )
+        or any(
             not p.startswith(("musllinux", "manylinux")) or not p.endswith("_" + target.machine)
             for p in platforms
         )
@@ -106,6 +112,43 @@ def _tags(project: Project, target: Target, tags: frozenset[Tag]) -> None:
         raise FibrinError(
             f"wheel tags do not match {project.compatibility} and the selected Python ABI"
         )
+
+
+def _extension(project: Project, target: Target, tree: Path, verbose: bool) -> None:
+    """Inspect the packaged module after linking and any platform repair."""
+    file = str((tree / project.module_path).with_suffix(target.suffix(project.abi3)))
+    symbol = ("PyModExport_" if project.abi3 == "3.15t" else "PyInit_") + project.leaf
+    if target.platform == "win32":
+        # The Blood cdylib also exports native entry points on Windows.
+        # CPython itself verifies the initializer on import on every build.
+        if reader := shutil.which("llvm-readobj"):
+            output = run([reader, "--coff-exports", file], verbose=verbose)
+            names = re.findall(r"^\s*Name: (Py(?:Init|ModExport)_\w+)", output, re.MULTILINE)
+            if names != [symbol]:
+                raise FibrinError(f"unexpected Python exports in {file}. Expected {symbol}")
+        return
+    mac = target.platform == "darwin"
+    nm = shutil.which("nm") or shutil.which("llvm-nm")
+    if not nm:
+        raise FibrinError("install nm or llvm-nm to validate native exports")
+    args = ["-gUj"] if mac else ["-D", "--defined-only", "-j"]
+    names = run([nm, *args, file], verbose=verbose).splitlines()
+    expected = "_" + symbol if mac else symbol
+    if names != [expected]:
+        raise FibrinError(
+            f"unexpected exports in {file}. Expected only {expected}, found {names[:5]}"
+        )
+    if mac:
+        commands = run(["otool", "-l", file], verbose=verbose)
+        minimum = re.search(r"^\s*minos\s+(\d+)\.(\d+)", commands, re.MULTILINE)
+        if not minimum or tuple(map(int, minimum.groups())) > (15, 0):
+            raise FibrinError(f"cannot confirm the macOS 15.0 deployment target in {file}")
+        if project.compatibility == "pypi":
+            libraries = run(["otool", "-L", file], verbose=verbose)
+            for entry in libraries.splitlines()[1:]:
+                path = entry.strip().partition(" (compatibility version")[0]
+                if path.startswith("/") and not path.startswith(("/usr/lib/", "/System/Library/")):
+                    raise FibrinError(f"macOS wheel links to a local library at {path}")
 
 
 def validate_wheel(
@@ -146,6 +189,7 @@ def validate_wheel(
                         "stable ABI validation requires abi3audit. Install fibrin[release]"
                     )
                 run([audit, "--strict", str(path)], verbose=verbose)
+            _extension(project, targets[0], tree, verbose)
             for target in targets:
                 import_wheel(project, target, tree)
     except (ValueError, KeyError, csv.Error, zipfile.BadZipFile, zlib.error, ExceptionGroup) as exc:

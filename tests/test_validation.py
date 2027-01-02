@@ -1,5 +1,6 @@
 import shutil
 import zipfile
+from dataclasses import replace
 
 import pytest
 
@@ -25,6 +26,50 @@ def sample(tmp_path_factory):
 def test_validate_final_artifact(sample):
     project, target, archive = sample
     validate_wheel(project, archive, [target])
+
+
+def test_unexpected_exports_are_rejected(sample, tmp_path, monkeypatch):
+    project, target, _ = sample
+    monkeypatch.setattr(validation.shutil, "which", lambda name: name)
+    monkeypatch.setattr(validation, "run", lambda *a, **kw: "PyInit_sample\nfb_export_0\n")
+    with pytest.raises(FibrinError, match="unexpected exports"):
+        validation._extension(project, replace(target, platform="linux"), tmp_path, False)
+
+
+def test_wrong_macos_minimum_and_local_libraries(sample, tmp_path, monkeypatch):
+    project, target, _ = sample
+    mac = replace(target, platform="darwin", machine="arm64")
+    project = replace(project, compatibility="pypi")
+    outputs = {
+        "-gUj": "_PyInit_sample\n",
+        "-l": "cmd LC_BUILD_VERSION\n minos 15.1\n",
+        "-L": "sample:\n\t/opt/homebrew/lib/libdemo.dylib (compatibility version 1.0)\n",
+    }
+    monkeypatch.setattr(validation.shutil, "which", lambda name: name)
+    monkeypatch.setattr(validation, "run", lambda cmd, **kw: outputs[cmd[1]])
+    with pytest.raises(FibrinError, match="deployment target"):
+        validation._extension(project, mac, tmp_path, False)
+    outputs["-l"] = "cmd LC_BUILD_VERSION\n minos 15.0\n"
+    with pytest.raises(FibrinError, match="local library"):
+        validation._extension(project, mac, tmp_path, False)
+    outputs["-L"] = "sample:\n\t/usr/lib/libSystem.B.dylib\n\t@loader_path/.libs/libdemo.dylib\n"
+    validation._extension(project, mac, tmp_path, False)
+
+
+def test_windows_allows_native_blood_exports_and_one_python_initializer(
+    sample, tmp_path, monkeypatch
+):
+    project, target, _ = sample
+    win = replace(target, platform="win32")
+    exports = ["PyInit_sample", "fb_export_0", "blood_thread_enter"]
+    monkeypatch.setattr(validation.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        validation, "run", lambda *a, **kw: "".join(f"  Name: {s}\n" for s in exports)
+    )
+    validation._extension(project, win, tmp_path, False)
+    exports.append("PyInit_other")
+    with pytest.raises(FibrinError, match="unexpected Python exports"):
+        validation._extension(project, win, tmp_path, False)
 
 
 def test_wrong_bytes_or_unsafe_paths_are_rejected(sample, tmp_path):
