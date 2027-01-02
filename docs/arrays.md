@@ -6,6 +6,9 @@ Choose the interface by who owns the data.
 | --- | --- | --- |
 | Read an array, keep the values or work without the GIL | `py.Array<T>` | Own a C-order snapshot of the input and its shape |
 | Run a numeric loop directly on contiguous storage | `@py(borrow)` and `[T]` or `mut [T]` | Lend the original one-dimensional storage to a synchronous function |
+| Process a contiguous tensor in place | `@py(borrow, nd)` or a slice followed by `py.Layout` | Borrow any rank and optionally read its dimensions and strides |
+| Read a reversed or transposed array | `py.View<T>` | Index a strided, read-only view without copying elements |
+| Allocate or reuse an output | `@py(borrow, out="dest", like="x")` | Return the supplied output or a NumPy array with the shape of `x` |
 | Inspect a layout or update a particular element in place | `py.Buffer` | Keep the export alive for the call. Use `get_at` or `set_at` with one signed index per axis |
 | Accept lists or third-party array protocols, allowing conversion | `py.Object` | Call `o.coerce_array<T>()?` to ask NumPy for the requested dtype |
 
@@ -83,6 +86,8 @@ By default each slice needs an aligned, C-contiguous, one-dimensional buffer wit
 
 ## Multidimensional arrays without copies
 
+Run the following examples from a Fibrin checkout with NumPy installed. Use `fibrin develop examples/arrays` to install the [vector_math module](../examples/arrays/src/vectors.blood) into your virtual environment.
+
 Choose `@py(borrow, nd)` for a contiguous array of any rank. Blood receives a flat slice over the original data. Put `py.Layout` immediately after a slice to read its dimensions and signed byte strides. Fibrin supplies the layout automatically and leaves it out of the Python signature. Only this small piece of metadata is copied.
 
 ```rust
@@ -98,6 +103,9 @@ pub fn read_matrix(x: py.View<f64>, i: i64, j: i64) -> f64 fails { py.Error } {
 ```
 
 ```python
+import numpy as np
+from vector_math import add_at, amplify_into, read_matrix
+
 x = np.arange(12.0).reshape(3, 4)
 add_at(x, 1, -1, 10.0)
 assert x[1, -1] == 17.0

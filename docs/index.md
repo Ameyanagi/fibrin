@@ -35,11 +35,11 @@ pub fn Counter.increment(mut c: Counter, by: i64 = 1) -> i64 {
 ## Test and import
 
 ```sh
-fibrin verify
+fibrin verify --bindings
 fibrin develop
 ```
 
-`fibrin verify` checks the generated bindings, runs the Blood tests and tests a fresh wheel with Python. `fibrin develop` installs the module in the virtual environment. Run it again after editing Blood code.
+`fibrin verify` checks the generated bindings, runs the Blood tests and tests a fresh wheel with Python. Add [`--bindings`](testing.md#compare-blood-and-python) to compare `add` and `greet` with direct Blood calls. The report lists `Counter` as a class that needs your own tests. `fibrin develop` installs the module in the virtual environment. Use `fibrin develop --watch` to rebuild after edits and start a new Python process to pick up the changes.
 
 ```python
 from demo import Counter, add, greet

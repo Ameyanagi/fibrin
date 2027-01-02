@@ -22,3 +22,21 @@ pub fn total(a: py.Array<f64>) -> f64 {
     for x in a.values { result += x }
     result
 }
+
+/// Add a value to one cell of a contiguous matrix.
+/// @py(borrow, nogil)
+pub fn add_at(mut x: [f64], layout: py.Layout, row: i64, col: i64, value: f64) fails { py.Error } {
+    x[layout.index([row, col])?] += value
+}
+
+/// Read a single cell from a matrix, including transposes and reversed axes.
+/// @py(borrow, nogil)
+pub fn read_matrix(x: py.View<f64>, i: i64, j: i64) -> f64 fails { py.Error } {
+    x.get([i, j])?
+}
+
+/// Multiply a contiguous array of any rank into separate storage.
+/// @py(borrow, nd, nogil, out="dest", like="x")
+pub fn amplify_into(x: [f64], by: f64, mut dest: [f64]) {
+    for i in 0..x.len { dest[i] = x[i] * by }
+}

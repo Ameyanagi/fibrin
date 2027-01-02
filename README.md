@@ -159,7 +159,21 @@ pub fn scaled(move a: py.Array<f64>, by: f64) -> py.Array<f64> {
 }
 ```
 
-Use `@py(borrow, nogil)` with a numeric slice for [zero-copy loops](docs/arrays.md#zero-copy-numeric-loops) on contiguous vectors. Use `py.Buffer` to change individual elements of a strided array. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
+Use `@py(borrow, nogil)` with a numeric slice for [zero-copy loops](docs/arrays.md#zero-copy-numeric-loops) on contiguous vectors. Add `nd` to accept any rank, use `py.Layout` for shape and strides, or take a read-only `py.View<T>` for strided data. The [matrix example](examples/arrays/README.md#use-a-numpy-matrix) shows how to reuse an output buffer.
+
+```python
+import numpy as np
+from vector_math import amplify_into, read_matrix
+
+x = np.arange(12.0).reshape(3, 4)
+assert read_matrix(x.T[::-1], 0, 1) == 7
+y = amplify_into(x, 2)
+assert amplify_into(x, 3, out=y) is y
+```
+
+Use `py.Buffer` to change individual elements of a strided array. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
+
+The [Fibrin examples](https://github.com/Ameyanagi/fibrin-examples) cover NumPy audio, structured exceptions and a wrapper around Bloodshot’s renderer.
 
 The [performance guide](docs/performance.md) compares conversion costs, class reads and peak memory. Run `python benchmarks/run.py --arrays` to measure release wheels on your machine.
 
