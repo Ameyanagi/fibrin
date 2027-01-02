@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 from .errors import FibrinError
 from .paths import contained
 from .project import Project
@@ -102,6 +105,39 @@ _RELEASE = """      - name: Check the release tag
 """
 
 
+def _patch_range(minor: str, requires: SpecifierSet | None) -> str | None:
+    """Translate the allowed stable patches of one minor to setup-python's semver."""
+    if not requires:
+        return minor
+    # A constraint can only change truth value at its named patch or the next
+    # one. Test these boundaries with PEP 440, without guessing a patch ceiling.
+    boundaries = {0}
+    for spec in requires:
+        try:
+            version = Version(spec.version.removesuffix(".*"))
+        except InvalidVersion:
+            # An arbitrary equality (===) to a non-version cannot match CPython.
+            return None
+        if f"{version.major}.{version.minor}" == minor:
+            boundaries.update((version.micro, version.micro + 1))
+
+    ranges = []
+    start = None
+    for patch in sorted(boundaries):
+        if requires.contains(f"{minor}.{patch}"):
+            if start is None:
+                start = patch
+        elif start is not None:
+            if patch == start + 1:
+                ranges.append(f"{minor}.{start}")
+            else:
+                ranges.append(f">={minor}.{start} <{minor}.{patch}")
+            start = None
+    if start is not None:
+        ranges.append(minor if start == 0 else f"~{minor}.{start}")
+    return " || ".join(ranges) or None
+
+
 def generate_ci(
     project: Project,
     out: Path | None = None,
@@ -117,15 +153,10 @@ def generate_ci(
         raise FibrinError("the project directory cannot be represented in a GitHub workflow")
     requires = project.metadata.requires_python
     minimum = project.abi3.rstrip("t") if isinstance(project.abi3, str) else "3.11"
-    version = next(
-        (
-            v
-            for v in ("3.14", "3.15", "3.13", "3.12", "3.11")
-            if v >= minimum and (not requires or requires.contains(v + ".0"))
-        ),
-        None,
-    )
-    if not version:
+    for minor in ("3.14", "3.15", "3.13", "3.12", "3.11"):
+        if minor >= minimum and (version := _patch_range(minor, requires)):
+            break
+    else:
         raise FibrinError(
             f"no supported CI interpreter satisfies Python {requires} and ABI {minimum}"
         )

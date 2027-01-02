@@ -117,3 +117,26 @@ def test_ci_matches_python_floor_and_abi(host, tmp_path):
     config.write_text(config.read_text().replace("false", '"3.15t"'))
     with pytest.raises(FibrinError, match="interpreter"):
         generate_ci(Project.load(path), stdout=True)
+
+
+@pytest.mark.parametrize(
+    ("requires", "expected"),
+    [
+        (">=3.12.1,<3.13", "~3.12.1"),
+        ("==3.13.6", "3.13.6"),
+        (">3.12.2,<=3.12.5", ">=3.12.3 <3.12.6"),
+        ("~=3.12.0,!=3.12.2", ">=3.12.0 <3.12.2 || ~3.12.3"),
+        (">=3.11,!=3.14.*", "3.15"),
+        (">=3.12.1,<3.12.2,!=3.12.1", None),
+    ],
+)
+def test_ci_respects_python_patch_constraints(host, requires, expected):
+    path = create(host, init=True)
+    config = path / "pyproject.toml"
+    config.write_text(config.read_text().replace('">=3.11"', f'"{requires}"'))
+    project = Project.load(path)
+    if expected is None:
+        with pytest.raises(FibrinError, match="interpreter"):
+            generate_ci(project, stdout=True)
+    else:
+        assert f"python-version: '{expected}'" in generate_ci(project, stdout=True)

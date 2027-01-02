@@ -51,7 +51,10 @@ fibrin generate-ci native
 Omit `native` for a project in the current directory. The command writes
 `.github/workflows/fibrin.yml` at the nearest Git root or at the project
 root outside Git. Use `--out` for a different filename. Existing files
-are protected.
+are protected. Fibrin selects a Python version that meets the project's
+`requires-python` and stable ABI requirements. For example, `>=3.12.1,<3.13`
+selects Python 3.12.1 or a later 3.12 patch. The workflow also respects
+exact pins and excluded patches.
 
 The workflow installs the pinned Blood toolchain, builds a Linux wheel in
 isolation from an sdist, checks metadata and stable ABI use, imports the
