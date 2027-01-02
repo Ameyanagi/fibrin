@@ -79,6 +79,16 @@ def test_import_smoke_when_no_python_suite(tmp_path, capfd):
     assert "Checking import of only_blood" in out
 
 
+def test_configured_testpaths_are_not_an_import_only_check(tmp_path, capfd):
+    root = create(tmp_path / "custom_checks")
+    (root / "tests").rename(root / "checks")
+    (root / "checks/test_add.py").write_text("def test_failed():\n    assert False\n")
+    config = root / "pyproject.toml"
+    config.write_text(config.read_text() + '\n[tool.pytest.ini_options]\ntestpaths = ["checks"]\n')
+    assert main(["verify", str(root), "--offline"]) == 1
+    assert "test_failed" in capfd.readouterr().out
+
+
 @pytest.mark.parametrize("engine", ["native", "vm"])
 def test_array_properties_when_verify_is_cached(engine, capfd):
     import json
@@ -128,6 +138,7 @@ def test_discovery_suspicious_files(tmp_path):
     for name, source in [
         ("acme_test.py", "pass"),
         ("test_demo.py", "class TestIgnored:\n    def test_it(self): pass"),
+        ("test_base.py", "class TestOther(object):\n    def test_it(self): pass"),
         ("test_extra.py", "async def test_async(): pass"),
         ("test_pytest.py", "import pytest"),
         ("conftest.py", ""),
@@ -136,6 +147,17 @@ def test_discovery_suspicious_files(tmp_path):
         path.write_text(source)
         assert name in pytest_evidence(root, python_tests(root))
         path.unlink()
+    (root / "tests/test_cases.py").write_text(
+        "from unittest import TestCase as Case\n"
+        "class Parent(Case): pass\n"
+        "class TestNormal(Parent):\n    def test_method(self): pass\n"
+    )
+    assert pytest_evidence(root, python_tests(root)) is None
+    for filename, header in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        config = root / filename
+        config.write_text(f"[{header}]\ntestpaths = checks\n")
+        assert pytest_evidence(root, []) == filename
+        config.unlink()
 
 
 @pytest.mark.parametrize("namespace", ["", "namespace mapped\n"])

@@ -146,12 +146,18 @@ def parser() -> argparse.ArgumentParser:
                 help="select Blood tests (repeatable)",
             )
             select = p.add_mutually_exclusive_group()
-            select.add_argument("--seed", metavar="N", type=int, help="run one Blood seed")
+            select.add_argument(
+                "--seed", metavar="N", type=int, help="seed Blood tests or generated binding cases"
+            )
             select.add_argument("--seeds", metavar="[START:]COUNT", help="sweep Blood seeds")
             p.add_argument(
                 "--trials", metavar="N", type=int, help="set trials per binding or Blood test"
             )
-            select.add_argument("--replay", metavar="TOKEN", help="replay a Blood test failure")
+            select.add_argument(
+                "--replay",
+                metavar="TOKEN",
+                help="replay a Blood test (bt1_) or binding mismatch (fb1_)",
+            )
             select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
             p.add_argument(

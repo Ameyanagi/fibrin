@@ -72,9 +72,11 @@ test "adding opposites" (seed: u64) {{
 
 This Python module is written in Blood and built with [Fibrin](https://github.com/Ameyanagi/fibrin).
 
-Run \x60fibrin verify\x60 to check the bindings and run the Blood and Python tests. Use \x60fibrin develop\x60
-inside a virtual environment after editing the Blood code. To build a release
-wheel and a source archive, run \x60fibrin build --release --sdist\x60.
+Run \x60fibrin verify --bindings\x60 to compare the Python wrapper with direct Blood
+calls and run the Blood and Python tests. In a virtual environment, run
+\x60fibrin develop --watch\x60 to rebuild on edits. Start a new Python process to
+import the updated extension. Build a release wheel and source archive with
+\x60fibrin build --release --sdist\x60.
 
 \x60\x60\x60python
 from {package} import add

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import subprocess
 import tomllib
 import zipfile
@@ -72,14 +73,25 @@ def python_tests(root: Path) -> list[Path]:
     )
 
 
-def pytest_evidence(root: Path, candidates: list[Path]) -> str | None:
-    """Detect tests unittest would silently miss. Don't import project code."""
+def _pytest_config(root: Path) -> str | None:
+    """A project can configure testpaths outside the default search roots."""
     for file in ("pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "conftest.py"):
         if (root / file).is_file():
+            return file
+    for file, section in (("setup.cfg", b"tool:pytest"), ("tox.ini", b"pytest")):
+        path = root / file
+        if path.is_file() and re.search(rb"(?m)^\s*\[" + section + rb"\]", path.read_bytes()):
             return file
     with (root / "pyproject.toml").open("rb") as stream:
         if "pytest" in tomllib.load(stream).get("tool", {}):
             return "[tool.pytest]"
+    return None
+
+
+def pytest_evidence(root: Path, candidates: list[Path]) -> str | None:
+    """Detect tests unittest would silently miss. Don't import project code."""
+    if config := _pytest_config(root):
+        return config
     for path in candidates:
         rel = path.relative_to(root).as_posix()
         if path.name == "conftest.py" or not path.name.startswith("test"):
@@ -96,16 +108,33 @@ def pytest_evidence(root: Path, candidates: list[Path]) -> str | None:
             module = ast.parse(path.read_bytes(), filename=str(path))
         except (SyntaxError, ValueError):
             return rel
+        test_cases = {"TestCase", "IsolatedAsyncioTestCase", "FunctionTestCase"}
         for item in module.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith(
                 "test"
             ):
                 return rel
-            if isinstance(item, ast.ClassDef) and item.name.startswith("Test") and not item.bases:
-                return rel
-            if isinstance(item, ast.ImportFrom) and item.module == "pytest":
-                return rel
-            if isinstance(item, ast.Import) and any(n.name == "pytest" for n in item.names):
+            if isinstance(item, ast.ClassDef):
+                bases = {
+                    base.id if isinstance(base, ast.Name) else base.attr
+                    for base in item.bases
+                    if isinstance(base, (ast.Name, ast.Attribute))
+                }
+                if bases & test_cases:
+                    test_cases.add(item.name)
+                elif item.name.startswith("Test"):
+                    return rel
+            if isinstance(item, ast.ImportFrom) and item.module:
+                package = item.module.split(".")[0]
+                if package == "pytest":
+                    return rel
+                if package == "unittest":
+                    test_cases.update(
+                        n.asname for n in item.names if n.name in test_cases and n.asname
+                    )
+            if isinstance(item, ast.Import) and any(
+                n.name.split(".")[0] == "pytest" for n in item.names
+            ):
                 return rel
     return None
 
@@ -133,6 +162,7 @@ def test_wheel(
         and not extra
         and not candidates
         and not (root / "tests").is_dir()
+        and not _pytest_config(root)
     ):
         return 0
     if runner != "unittest":
