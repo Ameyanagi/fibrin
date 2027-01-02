@@ -2,6 +2,10 @@
 
 ## Verify your extension
 
+Run [`fibrin inspect`](inspection.md) to preview which functions, array
+formats and classes support generated checks. Use
+`fibrin verify --fail-on-new-skips api.json` to guard that list in CI.
+
 `fibrin verify` checks the generated bindings and stub syntax, runs the project's Blood tests, and builds a wheel from the same staged sources. It imports the native module from the unpacked wheel in an isolated interpreter before running Python tests. Projects without a Python suite get this import check too. With no Blood tests, the default command reports that and proceeds to the wheel. Selecting specific tests, an engine or `--blood-only` requires matching Blood tests.
 
 ```sh

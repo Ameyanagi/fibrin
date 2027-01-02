@@ -55,6 +55,7 @@ nav:
       - Packaging: packaging.md
       - Embedding Python: embedding.md
       - Testing: testing.md
+      - API inspection and compatibility: inspection.md
       - Performance: performance.md
   - GitHub: https://github.com/Ameyanagi/fibrin
 validation:

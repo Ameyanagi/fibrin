@@ -24,7 +24,7 @@ assert Counter(40).increment(by=2) == 42
 
 **Alpha.** Fibrin targets Blood 0.0.30 and CPython 3.11+. Blood is pre-alpha and its compiler interface can change. Fibrin implements a growing set of [PyO3](https://pyo3.rs/) and [maturin](https://www.maturin.rs/) workflows. See [current coverage](#current-coverage) before adopting it.
 
-[Getting started](docs/index.md) · [Bindings](docs/bindings.md) · [Arrays](docs/arrays.md) · [Packaging](docs/packaging.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md)
+[Getting started](docs/index.md) · [Bindings](docs/bindings.md) · [Arrays](docs/arrays.md) · [Packaging](docs/packaging.md) · [Testing](docs/testing.md) · [API inspection](docs/inspection.md) · [Performance](docs/performance.md)
 
 ## Try it
 
@@ -49,6 +49,33 @@ fibrin build --release --sdist
 The last command writes a native wheel and a source archive under `dist/`. The wheel contains the compiled module and a generated `.pyi` file. Users installing the wheel do not need Blood, Fibrin or Clang.
 
 For the exact example above, clone this repository, install it with `python -m pip install .`, then run `fibrin develop examples/hello`. Browse [its source](examples/hello/src/hello.blood) and [Python tests](examples/hello/tests/test_hello.py).
+
+## Port an existing Python function
+
+Start with [`fibrin init --dry-run`](docs/packaging.md#add-blood-to-an-existing-python-project) to preview a companion extension beside an existing Python package. Keep your original Python function for comparison. For example, the [clock extension](examples/clock/README.md) converts a frame number to nanoseconds.
+
+```python
+def frame_to_ns(frame, fps=60):
+    return frame * 1_000_000_000 // fps
+```
+
+Point Fibrin at this implementation in your extension's `pyproject.toml`.
+
+```toml
+[tool.fibrin.verify.frame_to_ns]
+reference = "tests/reference.py:frame_to_ns"
+bounds = { frame = [0, 119], fps = [1, 240] }
+```
+
+From a Fibrin checkout, try the complete example.
+
+```sh
+fibrin inspect examples/clock
+fibrin verify examples/clock --binding frame_to_ns --seed 42
+fibrin verify examples/clock --replay tests/fibrin/rounding.json
+```
+
+If the Blood implementation rounds to the nearest nanosecond, both native calls agree but the [Python reference](docs/testing.md#compare-a-port-with-the-original-python-function) catches the error at frame 1. Save a minimized failure with `--save-failure tests/fibrin/case.json` and commit the case to keep checking it. For a stateful API, try [`fibrin verify examples/hello --binding Counter`](docs/testing.md#check-a-sequence-of-class-methods).
 
 ## Bindings
 
@@ -149,6 +176,8 @@ Use a [Blood package or workspace](docs/packaging.md#use-an-existing-blood-packa
 
 ## Numeric arrays
 
+The [stereo example](examples/stereo/README.md) exposes two kernels as one Python function. `gain(block, 0.5)` selects the exact `float32` or `float64` implementation and checks the two-channel shape before writing. See [dtype overloads and shapes](docs/arrays.md#one-name-for-multiple-dtypes).
+
 Use `py.Array<T>` for a shape-preserving copy of a typed buffer. This function accepts a `float64` buffer, including a strided NumPy array, and returns a new NumPy array.
 
 ```rust
@@ -192,12 +221,16 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | Command | Purpose |
 | --- | --- |
 | `fibrin new NAME [--mixed]` | Create a standalone module or a mixed Python and Blood package |
-| `fibrin init [PATH]` | Add a project to an existing directory without replacing source files |
+| `fibrin init [PATH] [--dry-run]` | Preview or create an extension alongside an existing Python package |
+| `fibrin generate-ci [PATH]` | Generate a GitHub Actions workflow. Publishing is opt-in |
 | `fibrin check` | Verify the generated Blood and stub syntax |
+| `fibrin inspect [--json]` | Show the Python API, verification plan and potential copies |
+| `fibrin api diff api.json` | Compare the current API with a saved snapshot |
 | `fibrin stubgen` | Write Python type hints to disk |
 | `fibrin test` | Run pytest or unittest against a freshly built wheel |
 | `fibrin verify` | Check the bindings, run Blood tests and properties, then test the wheel |
 | `fibrin verify --bindings` | Also compare generated Python calls with direct Blood calls |
+| `fibrin verify --fail-on-new-skips api.json` | Fail if a binding loses automatic verification or a new one is skipped |
 | `fibrin develop` | Install into a virtual environment. Add `--watch` to rebuild after edits |
 | `fibrin clean` | Clear this project's development build cache |
 | `fibrin build -r --sdist --validate` | Build an optimized wheel and source archive, then check the wheel on each selected interpreter |

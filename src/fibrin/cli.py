@@ -46,6 +46,26 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="cmd", title="commands", required=True)
     clean = commands.add_parser("clean", help="clear this project's development build cache")
     clean.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    inspect = commands.add_parser(
+        "inspect", help="show the Python API, verification plan and copy costs"
+    )
+    inspect.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    api = commands.add_parser("api", help="check compatibility with an earlier Python API")
+    diff = api.add_subparsers(dest="action", required=True).add_parser(
+        "diff", help="compare API snapshots"
+    )
+    diff.add_argument("baseline", type=Path, help="JSON from fibrin inspect --json")
+    diff.add_argument(
+        "path", type=Path, nargs="?", default=Path.cwd(), help="project or second JSON snapshot"
+    )
+    diff.add_argument(
+        "--fail-on-new-skips",
+        action="store_true",
+        help="also fail when a binding newly skips verification",
+    )
+    for p in (inspect, diff):
+        p.add_argument("--json", action="store_true", help="write machine-readable JSON")
+        p.add_argument("--offline", action="store_true", help="disable Blood dependency downloads")
     for cmd, help_ in (("new", "create a project"), ("init", "initialize an existing directory")):
         p = commands.add_parser(cmd, help=help_)
         if cmd == "init":
@@ -155,7 +175,13 @@ def parser() -> argparse.ArgumentParser:
                 action="append",
                 default=[],
                 metavar="NAME",
-                help="verify this Python function (repeatable)",
+                help="verify this Python function or class (repeatable)",
+            )
+            p.add_argument(
+                "--fail-on-new-skips",
+                type=Path,
+                metavar="BASELINE.json",
+                help="check all binding eligibility against an API snapshot",
             )
             p.add_argument("--blood-only", action="store_true", help="skip wheel and Python tests")
             p.add_argument("--engine", choices=("auto", "native", "vm", "both"), default="auto")
@@ -284,6 +310,12 @@ def _develop(target: Target, opts: argparse.Namespace, options: dict[str, bool])
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
+    if opts.fail_on_new_skips:
+        if opts.replay:
+            raise FibrinError(
+                "use --fail-on-new-skips with the full verification plan, not --replay"
+            )
+        opts.bindings = True
     if opts.trials is not None and (
         opts.replay
         or opts.fuzz
@@ -309,6 +341,11 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
         raise FibrinError("a Fibrin replay selects one binding and does not run Python tests")
     spec = build.generate()
     build.blood("check")
+    if opts.fail_on_new_skips:
+        from .api_diff import check_coverage
+        from .contracts import contract
+
+        check_coverage(opts.fail_on_new_skips, contract(build, spec))
     print(f"Checked {spec.name} ({len(spec.functions)} bindings)", flush=True)
     selection = [arg for text in opts.filters for arg in ("-k", text)]
     for option in ("seed", "seeds", "trials", "replay", "fuzz"):
@@ -343,6 +380,7 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
             opts.trials if opts.trials is not None else 24,
             replay,
             opts.save_failure,
+            fail_on_new_skips=bool(opts.fail_on_new_skips),
         )
         if replay:
             return 0
@@ -373,6 +411,24 @@ def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
 
 def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     cmd = opts.cmd
+    if cmd in ("inspect", "api"):
+        from . import api_diff, contracts
+
+        if cmd == "inspect":
+            data = contracts.inspect_project(opts.path, opts.offline)
+            print(
+                json.dumps(data, sort_keys=True, indent=2) if opts.json else contracts.render(data)
+            )
+            return 0
+        old = api_diff.read(opts.baseline)
+        current = (
+            api_diff.read(opts.path)
+            if opts.path.is_file() and opts.path.suffix == ".json"
+            else contracts.inspect_project(opts.path, opts.offline)
+        )
+        report = api_diff.compare(old, current, fail_on_new_skips=opts.fail_on_new_skips)
+        print(json.dumps(report, indent=2) if opts.json else api_diff.render(report))
+        return 0 if report["ok"] else 1
     if cmd in ("new", "init"):
         layout = scaffold(
             opts.path,

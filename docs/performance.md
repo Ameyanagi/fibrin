@@ -2,6 +2,10 @@
 
 ## Choose an interface
 
+Run [`fibrin inspect`](inspection.md) on your project to locate array copies,
+output allocations, collection conversions and receiver snapshots before
+timing the actual workload.
+
 | Input or operation | Starting point | What it costs |
 | --- | --- | --- |
 | A Python iterable of numbers | `Vec<i64>` or another numeric vector | Fibrin reads up to 128 items at a time into owned storage. It can index built-in tuples and, on GIL-only builds, built-in lists directly. Numeric list results use a preallocated Python list. |

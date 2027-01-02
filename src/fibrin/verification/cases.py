@@ -56,7 +56,7 @@ def _scalar(ty: str, draw: int) -> Any:
 
 
 def width(b: Binding) -> int:
-    return 2 + sum(1 if p.kind in ("scalar", "option") else 6 for p in b.args)
+    return b.draws
 
 
 def boundary(b: Binding, trial: int) -> list[int]:

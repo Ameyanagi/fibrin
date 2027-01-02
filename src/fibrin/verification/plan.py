@@ -62,6 +62,10 @@ class Binding:
     rich: bool
 
     @property
+    def draws(self) -> int:
+        return 2 + sum(1 if p.kind in ("scalar", "option") else 6 for p in self.args)
+
+    @property
     def label(self) -> str:
         if self.fn.overload:
             return f"{self.fn.name}[{_ARRAY_DTYPES[dispatch_arg(self.fn).view]}]"
@@ -210,6 +214,14 @@ class StateMachine:
     reference: str
 
     @property
+    def stride(self) -> int:
+        return 1 + max(b.draws for b in self.methods)
+
+    @property
+    def draws(self) -> int:
+        return self.constructor.draws + self.steps * self.stride
+
+    @property
     def fingerprint(self) -> str:
         payload = [
             self.symbol,
@@ -241,7 +253,7 @@ def machine_for(
     ]
     if not fields:
         raise ValueError("no public fields to observe")
-    methods = {f.name: f for f in members if f.kind == "method"}
+    methods = {f.name: f for f in members if f.kind == "method" and f.receiver != "record"}
     names = config.methods if config and config.methods else tuple(sorted(methods))
     if not names:
         raise ValueError("no instance methods")
@@ -263,7 +275,7 @@ def machine_for(
             raise ValueError(f"unknown instance method {name!r}")
         actions.append(action(methods[name]))
     namespace = ".".join("r#" + part for part in spec.namespace.split("."))
-    return StateMachine(
+    machine = StateMachine(
         cls.name,
         f"{namespace}.r#{cls.symbol}",
         action(ctor),
@@ -272,6 +284,9 @@ def machine_for(
         (config.steps if config else 0) or 6,
         config.reference if config else "",
     )
+    if machine.draws > 146:
+        raise ValueError(f"needs {machine.draws} draws. Reduce steps to fit 146 draws")
+    return machine
 
 
 def plan(

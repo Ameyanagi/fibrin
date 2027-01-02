@@ -151,6 +151,7 @@ def verify_bindings(
     trials: int,
     replay: str | None,
     save_failure: str | None = None,
+    fail_on_new_skips: bool = False,
 ) -> None:
     if not 1 <= trials <= 10000 or not 0 <= seed <= cases.MAX:
         raise FibrinError("binding trials must be 1..10000 and the seed an unsigned 64-bit integer")
@@ -190,6 +191,10 @@ def verify_bindings(
         if not numpy:
             for binding in checks:
                 if binding.uses_numpy:
+                    if not replay and (fail_on_new_skips or selected or binding.fn.name in configs):
+                        raise FibrinError(
+                            f"cannot verify {binding.label}: install NumPy in the target interpreter"
+                        )
                     skipped.append(f"{binding.label} (needs NumPy)")
             checks = [b for b in checks if not b.uses_numpy]
         if skipped:

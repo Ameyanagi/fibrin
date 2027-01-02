@@ -30,13 +30,9 @@ class SequenceRun:
         self.oracle = oracle
         self.wheel = wheel
         self.reference = reference
-        self.initial = cases.width(machine.constructor)
-        self.stride = 1 + max(cases.width(b) for b in machine.methods)
-        self.width = self.initial + machine.steps * self.stride
-        if self.width > 146:
-            raise FibrinError(
-                f"{machine.name} needs {self.width} draws. Reduce steps to fit 146 draws"
-            )
+        self.initial = machine.constructor.draws
+        self.stride = machine.stride
+        self.width = machine.draws
         self.observations = {field.name: asdict(field.value) for field in machine.fields}
         self.failures = 0
         self.traps = 0

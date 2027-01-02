@@ -39,7 +39,7 @@ fibrin verify --bindings
 fibrin develop
 ```
 
-`fibrin verify` checks the generated bindings, runs the Blood tests and tests a fresh wheel with Python. Add [`--bindings`](testing.md#compare-blood-and-python) to compare `add` and `greet` with direct Blood calls. The report lists `Counter` as a class that needs your own tests. `fibrin develop` installs the module in the virtual environment. Use `fibrin develop --watch` to rebuild after edits and start a new Python process to pick up the changes.
+`fibrin verify` checks the generated bindings, runs the Blood tests and tests a fresh wheel with Python. Add [`--bindings`](testing.md#compare-blood-and-python) to compare `add` and `greet` with direct Blood calls. Run [`fibrin verify --binding Counter`](testing.md#check-a-sequence-of-class-methods) to check how the counter changes over several calls. `fibrin develop` installs the module in the virtual environment. Use `fibrin develop --watch` to rebuild after edits and start a new Python process to pick up the changes.
 
 ```python
 from demo import Counter, add, greet
@@ -74,4 +74,6 @@ Look under `dist/` for the compiled wheel and source archive. A compatible wheel
 | Build a mixed package or include another Blood library | [Packaging](packaging.md) |
 | Run a Blood program that imports Python | [Embedding Python](embedding.md) |
 | Test properties or reproduce a failing seed | [Testing](testing.md) |
+| Compare a port with a Python function | [Python references and saved cases](testing.md#compare-a-port-with-the-original-python-function) |
+| Review API changes and skipped checks | [API inspection and compatibility](inspection.md) |
 | Compare copying, borrowing and class reads | [Performance and memory](performance.md) |
