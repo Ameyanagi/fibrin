@@ -9,7 +9,8 @@ from dataclasses import asdict, dataclass
 from ..compiler import Build
 from ..errors import FibrinError
 from ..model import ExceptionDef, FailureShape, Function, Module
-from ..signatures import parse_signature
+from ..signatures import RawParam, parse_signature
+from ..verify_config import Verification
 
 INTS = {f"{prefix}{size}" for prefix in "iu" for size in (8, 16, 32, 64)}
 FLOATS = {"f32", "f64"}
@@ -65,6 +66,8 @@ class Binding:
         # The resolved types for this specific signature are already in data.
         fn = data["fn"]
         del fn["doc"], fn["result"]
+        if fn["owner"] >= 0:
+            del fn["owner"]
         for p in fn["args"]:
             del p["ty"]
         for failure in data["failures"].values():
@@ -100,16 +103,22 @@ def _form(m: Module, index: int) -> Value:
     raise ValueError(f"unsupported {t.blood}")
 
 
-def _binding(m: Module, fn: Function, signature: str) -> Binding:
-    if fn.owner >= 0 or fn.kind != "function":
+def binding_for(build: Build, m: Module, fn: Function) -> Binding:
+    if fn.kind not in {"function", "constructor", "record", "method"}:
         raise ValueError("requires a receiver or special dispatch")
     if fn.asyncio:
         raise ValueError("async function")
-    decl = parse_signature(signature)
-    if decl.needs or fn.providers or fn.services:
-        raise ValueError("requires services")
-    if decl.has_precondition:
-        raise ValueError("has an input precondition")
+    if fn.kind == "record":
+        raw = [RawParam(p.name, m.types[p.ty].blood) for p in fn.args]
+    else:
+        decl = parse_signature(build.outline[fn.symbol.replace("r#", "")]["sig"])
+        if decl.needs or fn.providers or fn.services:
+            raise ValueError("requires services")
+        if decl.has_precondition:
+            raise ValueError("has an input precondition")
+        raw = [q for q in decl.params if q.ty != "py.Layout"]
+        if fn.kind == "method":
+            raw = raw[1:]
     if any(a.kind in ("args", "kwargs") for a in fn.args):
         raise ValueError("variadic signature")
     if len(fn.args) > 24:
@@ -132,7 +141,6 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
                 raise ValueError(f"cannot distinguish {failure} in a mixed failure list")
         failures[failure] = Failure(failure, exception, shape)
     args = []
-    raw = [q for q in decl.params if q.ty != "py.Layout"]
     for p, q in zip(fn.args, raw, strict=True):
         v = Value("slice", p.view) if p.view else _form(m, p.ty)
         if v.element not in VALUES:
@@ -156,37 +164,141 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
             and not (fn.output_like >= 0 and p.name == "out")
         ):
             raise ValueError("custom Python defaults")
-    value = _form(m, result.children[0] if fallible else fn.result)
+    value = (
+        Value("scalar", "()")
+        if fn.kind in {"record", "constructor"}
+        else _form(m, result.children[0] if fallible else fn.result)
+    )
     return Binding(fn, args, value, failures, fallible, m.rich_errors)
 
 
-def plan(build: Build, spec: Module, selected: list[str]) -> tuple[list[Binding], list[str]]:
+@dataclass(frozen=True)
+class Observation:
+    name: str
+    symbol: str
+    value: Value
+
+
+@dataclass(frozen=True)
+class StateMachine:
+    name: str
+    symbol: str
+    constructor: Binding
+    methods: list[Binding]
+    fields: list[Observation]
+    steps: int
+    reference: str
+
+    @property
+    def fingerprint(self) -> str:
+        payload = [
+            self.symbol,
+            self.constructor.fingerprint,
+            [b.fingerprint for b in self.methods],
+            [asdict(field) for field in self.fields],
+            self.steps,
+            self.reference,
+        ]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def machine_for(
+    build: Build, spec: Module, owner: int, config: Verification | None
+) -> StateMachine:
+    cls = spec.classes[owner]
+    if cls.kind != "class" or cls.parent >= 0:
+        raise ValueError("requires a top-level native class")
+    if config and config.bounds:
+        raise ValueError("bounds apply to module functions")
+    members = [f for f in spec.functions if f.owner == owner]
+    ctor = next((f for f in members if f.kind in ("record", "constructor")), None)
+    if ctor is None:
+        raise ValueError("no public constructor")
+    fields = [
+        Observation(f.name, f.symbol, _form(spec, f.result))
+        for f in members
+        if f.kind == "read_field"
+    ]
+    if not fields:
+        raise ValueError("no public fields to observe")
+    methods = {f.name: f for f in members if f.kind == "method"}
+    names = config.methods if config and config.methods else tuple(sorted(methods))
+    if not names:
+        raise ValueError("no instance methods")
+
+    def action(fn: Function) -> Binding:
+        try:
+            b = binding_for(build, spec, fn)
+        except ValueError as exc:
+            raise ValueError(f"{fn.name} {exc}") from exc
+        if b.buffers or b.uses_numpy:
+            raise ValueError(f"{fn.name} needs array or buffer arguments")
+        return b
+
+    if any(f.value.kind == "array" for f in fields):
+        raise ValueError("array fields need explicit tests")
+    actions = []
+    for name in names:
+        if name not in methods:
+            raise ValueError(f"unknown instance method {name!r}")
+        actions.append(action(methods[name]))
+    namespace = ".".join("r#" + part for part in spec.namespace.split("."))
+    return StateMachine(
+        cls.name,
+        f"{namespace}.r#{cls.symbol}",
+        action(ctor),
+        actions,
+        fields,
+        (config.steps if config else 0) or 6,
+        config.reference if config else "",
+    )
+
+
+def plan(
+    build: Build, spec: Module, selected: list[str]
+) -> tuple[list[Binding], list[StateMachine], list[str]]:
     wanted = set(selected)
-    configured = {conf.name for conf in build.project.verify}
-    missing = configured - {
-        fn.name for fn in spec.functions if fn.kind == "function" and fn.owner < 0
-    }
+    configured = {conf.name: conf for conf in build.project.verify}
+    missing = (
+        configured.keys()
+        - {c.name for c in spec.classes if c.parent < 0}
+        - {fn.name for fn in spec.functions if fn.kind == "function" and fn.owner < 0}
+    )
     if missing:
         raise FibrinError(f"unknown verification target {min(missing)!r} in [tool.fibrin.verify]")
     checks: list[Binding] = []
+    machines = []
     skipped: list[str] = []
     for fn in spec.functions:
         if fn.kind != "function" or fn.owner >= 0 or (selected and fn.name not in selected):
             continue
         wanted.discard(fn.name)
         try:
-            binding = _binding(spec, fn, build.outline[fn.symbol.replace("r#", "")]["sig"])
+            config = configured.get(fn.name)
+            if config and (config.methods or config.steps):
+                raise ValueError("methods and steps require a class")
+            binding = binding_for(build, spec, fn)
         except ValueError as exc:
             if selected or fn.name in configured:
                 raise FibrinError(f"cannot verify {fn.name}: {exc}") from exc
             skipped.append(f"{fn.name} ({exc})")
             continue
         checks.append(binding)
+    for owner, cls in enumerate(spec.classes):
+        if cls.parent >= 0 or (selected and cls.name not in selected):
+            continue
+        if cls.name not in wanted and cls.name not in configured:
+            skipped.append(f"{cls.name} (class)")
+            continue
+        wanted.discard(cls.name)
+        try:
+            machines.append(machine_for(build, spec, owner, configured.get(cls.name)))
+        except ValueError as exc:
+            raise FibrinError(f"cannot verify {cls.name}: {exc}") from exc
     if wanted:
-        raise FibrinError(f"unknown module function {min(wanted)!r}")
-    skipped.extend(f"{c.name} (class)" for c in spec.classes if not selected and c.parent < 0)
-    if not checks:
+        raise FibrinError(f"unknown module function or class {min(wanted)!r}")
+    if not checks and not machines:
         raise FibrinError(
             "no comparable bindings found" + (". Skipped " + ", ".join(skipped) if skipped else "")
         )
-    return checks, skipped
+    return checks, machines, skipped

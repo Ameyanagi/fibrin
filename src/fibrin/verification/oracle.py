@@ -9,7 +9,7 @@ from pathlib import Path
 from ..compiler import Build
 from ..errors import FibrinError
 from ..model import ErrorVariant
-from .plan import FLOATS, SCALARS, Binding, Failure, Value
+from .plan import FLOATS, SCALARS, Binding, Failure, StateMachine, Value
 
 
 def _encoded(value: Value, expr: str) -> str:
@@ -108,7 +108,7 @@ def _mixed(b: Binding, call: str) -> str:
         assert shape is not None
         symbol = failure.symbol
         if not symbol.startswith("std."):
-            symbol = b.fn.symbol.rsplit(".", 1)[0] + ".r#" + symbol
+            symbol = b.fn.symbol.rsplit(".", 2 if b.fn.owner >= 0 else 1)[0] + ".r#" + symbol
         patterns = [(symbol, shape.fields, True)]
         if shape.variants:
             patterns = [(symbol + ".r#" + v.name, v.members, v.named) for v in shape.variants]
@@ -123,7 +123,7 @@ def _mixed(b: Binding, call: str) -> str:
     return "try { " + call + " catch { " + ", ".join(arms) + " } }"
 
 
-def _adapter(b: Binding, index: int) -> str:
+def _operation(b: Binding, machine: StateMachine | None = None) -> tuple[str, str, str, str]:
     fields = ["omit: bool"]
     prepare: list[str] = []
     args: list[str] = []
@@ -179,6 +179,16 @@ def _adapter(b: Binding, index: int) -> str:
             post.append(f"answer.push({_encoded(p, n)})")
 
     def invoke(arguments: list[str]) -> str:
+        if b.fn.kind == "record":
+            assert machine
+            members = ", ".join(
+                f"{field.symbol}: {arg}"
+                for field, arg in zip(machine.fields, arguments, strict=True)
+            )
+            return f"{machine.symbol} {{ {members} }}"
+        if b.fn.kind == "method":
+            receiver = "mut instance" if b.fn.receiver == "mut" else "instance"
+            arguments = [receiver, *arguments]
         call = f"{b.fn.symbol}({', '.join(arguments)})"
         if b.failures:
             if len(b.failures) > 1:
@@ -187,9 +197,17 @@ def _adapter(b: Binding, index: int) -> str:
                 failure = _error(b, next(iter(b.failures.values())))
             if not b.returns_result and len(b.failures) == 1:
                 call = "try " + call
+            if b.fn.kind == "constructor":
+                return (
+                    f"match {call} {{ .Ok(value) => value, "
+                    f".Err(err) => {{ let details: Vec<str> = {failure}; "
+                    "return write_response(std.json.encode(details), mut output) } }"
+                )
             value = _encoded(b.result, "value")
             capture = "_" if b.result.element == "()" else "value"
             return f'match {call} {{ .Ok({capture}) => ["ok", {value}], .Err(err) => {failure} }}'
+        if b.fn.kind == "constructor":
+            return call
         if b.result.element == "()":
             return f'{{ {call}; ["ok", "null"] }}'
         return f'{{ let value = {call}; ["ok", {_encoded(b.result, "value")}] }}'
@@ -197,26 +215,82 @@ def _adapter(b: Binding, index: int) -> str:
     expression = invoke(args)
     if default is not None:
         expression = f"if c.omit {{ {invoke(args[:default])} }} else {{ {expression} }}"
-    body = "\n    ".join([*prepare, f"let answer: Vec<str> = {expression}", *post])
+    return ", ".join(fields), "\n    ".join(prepare), expression, "\n    ".join(post)
+
+
+def _adapter(b: Binding, index: int) -> str:
+    fields, prepare, expression, post = _operation(b)
     return f"""
 @derive(std.Json)
-priv struct Input{index} {{ {", ".join(fields)} }}
+priv struct Input{index} {{ {fields} }}
 
 @export("fb_case_{index}")
 pub fn case_{index}(raw: [u8], mut output: [u8]) -> u64 {{
     let text = std.text.from_utf8_slice(raw) catch {{ _ => return 0 }}
     let c = std.json.decode<Input{index}>(text) catch {{ _ => return 0 }}
-    {body}
+    {prepare}
+    let answer: Vec<str> = {expression}
+    {post}
     write_response(std.json.encode(answer), mut output)
 }}
 """
 
 
-def compile_oracle(build: Build, bindings: list[Binding]) -> Path:
+def _sequence(machine: StateMachine, index: int) -> str:
+    """Replay the committed prefix in Blood. A trap never joins that prefix."""
+    fields, prepare, constructor, _ = _operation(machine.constructor, machine)
+    structs = []
+    arms = []
+    for number, method in enumerate(machine.methods):
+        fields_m, prepare_m, operation, _ = _operation(method, machine)
+        ty = f"Action{index}_{number}"
+        structs.append(f"@derive(std.Json)\npriv struct {ty} {{ {fields_m} }}\n")
+        arms.append(f"""
+            {number} => {{
+                let c = std.json.decode<{ty}>(step.data) catch {{ _ => return 0 }}
+                {prepare_m}
+                {operation}
+            }},""")
+    observe = "\n    ".join(
+        f"answer.push({_encoded(field.value, 'instance.' + field.symbol)})"
+        for field in machine.fields
+    )
+    return f"""
+@derive(std.Json)
+priv struct Constructor{index} {{ {fields} }}
+@derive(std.Json)
+priv struct Step{index} {{ tag: u64, data: str }}
+@derive(std.Json)
+priv struct Sequence{index} {{ initial: Constructor{index}, actions: Vec<Step{index}> }}
+{"".join(structs)}
+@export("fb_case_{index}")
+pub fn case_{index}(raw: [u8], mut output: [u8]) -> u64 {{
+    let text = std.text.from_utf8_slice(raw) catch {{ _ => return 0 }}
+    let sequence = std.json.decode<Sequence{index}>(text) catch {{ _ => return 0 }}
+    let instance = {{
+        let c = sequence.initial
+        {prepare}
+        {constructor}
+    }}
+    let answer: Vec<str> = ["ok", "null"]
+    for step in sequence.actions {{
+        answer = match step.tag {{
+            {"".join(arms)}
+            _ => return 0,
+        }}
+    }}
+    {observe}
+    write_response(std.json.encode(answer), mut output)
+}}
+"""
+
+
+def compile_oracle(build: Build, bindings: list[Binding], machines: list[StateMachine]) -> Path:
     # Compile only after the actual wheel is sealed. The only shared inputs
     # are the original sources, runtime types, and the selected toolchain.
     source = Path(__file__).with_name("oracle.blood").read_text(encoding="utf-8")
     source += "".join(_adapter(b, i) for i, b in enumerate(bindings))
+    source += "".join(_sequence(m, i) for i, m in enumerate(machines, start=len(bindings)))
     driver = build.source / "fibrin_reference.blood"
     if driver.exists():
         raise FibrinError("rename fibrin_reference.blood before running binding verification")

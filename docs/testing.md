@@ -39,7 +39,7 @@ By default, each function gets 24 cases. These interleave fixed boundaries with 
 - For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure. This includes rich failures with multiple concrete types and the platform-specific exception, error number and filename for `std.sys.IoError` and `std.os.Errno`.
 - Borrowed slices exercise writable storage, guards, defaults, wrong dtypes, misalignment, readonly exports, overlap and buffer release on success and failure. Fibrin checks the shape and identity of a supplied output and compares any changes to it, even on failure.
 - Install NumPy to check complex buffers, automatic allocation for `out=` and owned `py.Array` values. The generated inputs include transposed, reversed, broadcast and byte-swapped layouts. For an owned array, Fibrin checks that the caller's input stays unchanged and the result has independent, native-endian, C-contiguous storage. If the Blood function returns a shape that disagrees with the number of elements, the diagnostic includes both counts.
-- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests.
+- Async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests. Classes require opt-in.
 
 On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
 
@@ -100,6 +100,45 @@ contains numeric choices and a signature fingerprint. The reference path,
 callable and bounds come from the current project configuration. A change
 to that contract invalidates the token, while a fix to either implementation
 can be checked against the original case.
+
+## Check a sequence of class methods
+
+Start with a class by name. This exercises construction, default arguments,
+method results and changes to public fields.
+
+```sh
+fibrin verify examples/hello --binding Counter --seed 42
+```
+
+To include the class in `--bindings` runs, add a table to `pyproject.toml`.
+Choose the methods that are safe to invoke in arbitrary order. Without a
+method list, Fibrin selects all ordinary instance methods and rejects an
+unsupported one.
+
+```toml
+[tool.fibrin.verify.Counter]
+methods = ["increment"]
+steps = 6
+```
+
+Each trial starts with a fresh object. After each call Fibrin compares its
+result and all public data fields against a direct Blood execution of the
+sequence so far. A declared failure commits the receiver's changes. A trap
+must preserve its previous state. The next method sees that same object.
+A constructor failure is checked and ends the current sequence.
+
+Add `reference = "tests/reference.py:Counter"` to check an independent
+Python class with the same constructor, methods, exception fields and
+observable state. A mismatch prints the reduced sequence and an `fs1_`
+token. Use `--save-failure` and `--replay` just as for a function.
+
+The default is six steps per trial. Choose 1–16 steps within the 146-draw
+replay limit. Keep sequences short for expensive methods because the Blood
+side reconstructs the committed state on each step. Classes need a public
+constructor, one or more readable data fields and service-free methods.
+Scalars, simple options, bytes and vectors are supported. Use separate
+tests for array arguments, property setters, callbacks, private invariants
+and concurrency.
 
 ## Test Fibrin itself
 

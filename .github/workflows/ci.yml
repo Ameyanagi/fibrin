@@ -72,7 +72,8 @@ jobs:
       - name: Test native bindings
         run: |
           PYTHONMALLOC=debug python -X dev -m pytest -q
-          fibrin verify examples/hello --engine both
+          fibrin verify examples/hello --engine both --bindings
+          fibrin verify examples/clock --bindings --seed 42
           fibrin verify examples/arrays --engine both --bindings
           fibrin verify tests/fixtures/errors --engine native --release --bindings
           fibrin verify tests/fixtures/errors --engine vm --blood-only -k portable

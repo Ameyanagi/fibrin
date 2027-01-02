@@ -198,6 +198,8 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
 
 
 class Wheel:
+    instance: Any = None
+
     def __init__(self, tree: str, name: str, arrays: str):
         sys.path.insert(0, tree)
         self.module = importlib.import_module(name)
@@ -280,7 +282,10 @@ class Wheel:
             else:
                 positional.append(value)
         response: dict[str, Any] = {}
-        function = getattr(self.module, request["name"])
+        if request["mode"] == "construct":
+            self.instance = None
+        target = self.instance if request["mode"] == "method" else self.module
+        function = getattr(target, request["name"])
         try:
             result = function(*positional, **keywords)
         except BaseException as exc:
@@ -298,6 +303,9 @@ class Wheel:
                 },
             }
         else:
+            if request["mode"] == "construct":
+                self.instance = result
+                result = None
             if output_index >= 0:
                 if dest is not None and dest is not result:
                     response["problem"] = "out did not return the supplied object"
@@ -320,6 +328,11 @@ class Wheel:
                     response["problem"] = "py.Array result must have native, C-contiguous storage"
                 if any(self.numpy.shares_memory(result, source) for _, source in owned):
                     response["problem"] = "py.Array result shares memory with an input"
+        if "observe" in request and self.instance is not None:
+            response["state"] = {
+                name: _value(getattr(self.instance, name), spec)
+                for name, spec in request["observe"].items()
+            }
         for i, source in owned:
             if _value(source, params[i]) != [case[f"s{i}"], case[f"a{i}"]]:
                 response["problem"] = f"owned array changed input {params[i]['name']}"

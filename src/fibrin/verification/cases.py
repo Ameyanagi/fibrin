@@ -16,7 +16,8 @@ from .plan import FLOATS, INTS, Argument, Binding
 
 PREFIX = "fb1_"
 REFERENCE = "fr1_"
-PREFIXES = (PREFIX, REFERENCE)
+STATE = "fs1_"
+PREFIXES = (PREFIX, REFERENCE, STATE)
 MAX = (1 << 64) - 1
 
 

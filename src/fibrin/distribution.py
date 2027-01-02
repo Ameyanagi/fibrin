@@ -302,6 +302,8 @@ def source_files(p: Project) -> list[Path]:
     paths = {p.root / "pyproject.toml", *p.sources, *p.python_files}
     paths.update(Layout.resolve(p).inputs)
     for check in p.verify:
+        if not check.reference:
+            continue
         reference = check.source(p.root)
         if reference.is_file():
             paths.add(reference)
