@@ -6,7 +6,9 @@
 | --- | --- | --- |
 | A Python iterable of numbers | `Vec<i64>` or another numeric vector | Fibrin reads up to 128 items at a time into owned storage. It can index built-in tuples and, on GIL-only builds, built-in lists directly. Numeric list results use a preallocated Python list. |
 | A strided matrix or a computation that returns an array | `py.Array<f64>` | A C-order copy normalizes the strides and byte order. Returning a NumPy array creates independent storage. |
-| A contiguous numeric vector with a scalar result or in-place update | `@py(borrow, nogil)` and `[f64]` or `mut [f64]` | A buffer export pins the original allocation during the call. The caller must synchronize access. |
+| A contiguous numeric vector with a scalar result or in-place update | `@py(borrow, nogil)` and `[f64]` or `mut [f64]` | A buffer export pins the original allocation during the call. Add `nd` for higher ranks. The caller must synchronize access. |
+| Repeated transforms with a separate destination | `@py(borrow, nd, out="dest", like="x")` | Supply `out=` to reuse storage. Omit it to allocate an array with the input shape. |
+| Reading a transposed or reversed view | `py.View<f64>` with `@py(borrow)` | Preserves signed strides. Indexed reads include bounds and offset checks. |
 | An occasional change to a strided buffer | `py.Buffer` | Reads and writes individual elements without copying the whole array. |
 | Repeated queries on a native class | An immutable receiver or parameter | Reads share the existing snapshot. A `mut` method clones the value before updating it. |
 | A loop calling Python | `py.checkpoint()` and `release()` | Release temporary references each iteration. Pin only values that must survive the checkpoint. |
@@ -36,7 +38,32 @@ python benchmarks/run.py --wheel build/bench/fibrin_bench-*.whl --json
 
 Each timing is the median of seven samples with an adaptive iteration count. The timed expressions include Python dispatch, argument conversion, return conversion and destruction of the result. Setup, compilation and the creation of shared input objects are outside the timed region. Memory cases run in fresh processes. The runner subtracts the previous peak resident set size from the peak after one operation. This measures growth in resident memory, not the number of allocations. Small changes can be hidden by prior peaks or allocator reuse.
 
-## Reference measurements
+## Compare release wheels
+
+Put one `fibrin_bench` wheel and one `fibrin_arrays` wheel in each directory. Build the two projects in each checkout using its own installed Fibrin version. Run the same [comparison driver](../benchmarks/compare.py) on both sets of wheels.
+
+```sh
+fibrin build benchmarks -r --offline -o build/head
+fibrin build tests/fixtures/arrays -r --offline -o build/head
+python benchmarks/compare.py --base build/base --head build/head --output build/results.json
+```
+
+Pull requests run both sets on the same Linux machine. Each of three rounds alternates which version runs first. CI uses the median of the paired time ratios. It flags more than 1.5× for bulk operations and 2× for small calls. These generous limits allow for shared-runner noise. Every build also checks peak growth, including a 4 MiB limit on borrowing and output reuse. Copying one million doubles would require about 7.6 MiB.
+
+## Stereo array measurements
+
+These release wheels used Blood 0.0.30, CPython 3.14.4, Clang 21.1.8, NumPy 2.6.0 and the CPython 3.11 stable ABI on Linux x86-64, AMD Ryzen 9 7940HS. The numbers are medians from three runs of the same driver. The two-dimensional input has 500,000 frames of two `float64` channels.
+
+| Operation | Time per call | Additional peak memory |
+| --- | ---: | ---: |
+| Scale a flat buffer in place | 97.4 µs | 0.1 MiB |
+| Scale stereo in place | 97.4 µs | 0.1 MiB |
+| Allocate a stereo result | 285 µs | 7.8 MiB |
+| Reuse a separate stereo destination with `out=` | 231 µs | 0.1 MiB |
+
+The flat in-place call took 97.5 µs on the earlier `e515347` wheel in the same run. The small difference is within normal measurement noise.
+
+## Earlier reference measurements
 
 Measured on Linux x86-64, AMD Ryzen 9 7940HS, CPython 3.14.4, Blood 0.0.28, Clang 21.1.8 and NumPy 2.6.0. Both builds used the CPython 3.11 stable ABI. Values are medians of three runs per build on the same host. These are workload-specific observations. Use the runner on your own data path before choosing a representation.
 

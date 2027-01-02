@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -112,37 +112,44 @@ def _wheel_contents(project: Project, artifact: Artifact) -> dict[str, Path | by
     return contents
 
 
+@contextmanager
 def _editable(
     project: Project, artifact: Artifact, contents: dict[str, Path | bytes]
-) -> dict[str, Path | bytes]:
-    # Shadow tree keeps generated binaries and stubs out of user packages. Python
-    # modules link back to source, including when an editor replaces a whole file.
+) -> Iterator[dict[str, Path | bytes]]:
+    # Activate only after wheel creation and installation both succeed.
     root = contained(project.root, Path(".fibrin") / "editable" / artifact.tag)
-    root.mkdir(exist_ok=True, parents=True)
+    if "\n" in str(root) or "\r" in str(root):
+        raise FibrinError("editable install paths cannot contain newlines")
+    if root.is_symlink():
+        raise FibrinError(f"unexpected symlink at editable build path {root}")
+    root.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=root.parent, prefix="stage-") as tmp:
-        stage = Path(tmp)
+        stage = Path(tmp) / "next"
+        previous = Path(tmp) / "previous"
         for name, source in contents.items():
             dest = stage / name
             dest.parent.mkdir(exist_ok=True, parents=True)
             if isinstance(source, bytes):
                 dest.write_bytes(source)
             elif source.is_relative_to(project.python_source):
-                dest.symlink_to(source)
+                try:
+                    dest.symlink_to(source)
+                except OSError as exc:
+                    # Windows symlinks can require Developer Mode.
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    shutil.copyfile(source, dest)
             else:
                 shutil.copyfile(source, dest)
-        if root.is_symlink():
-            raise FibrinError(f"unexpected symlink at editable build path {root}")
-        previous = stage / ".old"
-        root.rename(previous)
+        yield {f"{project.dist_name}.pth": (str(root) + "\n").encode()}
+        if root.exists():
+            root.rename(previous)
         try:
             stage.rename(root)
         except BaseException:
-            previous.rename(root)
+            if previous.exists():
+                previous.rename(root)
             raise
-        shutil.rmtree(root / ".old")
-    if "\n" in str(root) or "\r" in str(root):
-        raise FibrinError("editable install paths cannot contain newlines")
-    return {f"{project.dist_name}.pth": (str(root) + "\n").encode()}
 
 
 def _zip(
@@ -200,6 +207,7 @@ def wheel_from_build(
     *,
     editable: bool = False,
     metadata_directory: Path | None = None,
+    install: Callable[[Path], None] | None = None,
 ) -> Path:
     project = build.project
     policy = None if editable else linux_policy(project.compatibility, target)
@@ -216,8 +224,12 @@ def wheel_from_build(
             metadata[file.relative_to(directory).as_posix()] = file.read_bytes()
     contents = _wheel_contents(project, artifact)
     if editable:
-        contents = _editable(project, artifact, contents)
-    if policy:
+        with _editable(project, artifact, contents) as overlay:
+            with atomic_output(path) as temp:
+                _zip(temp, project, overlay, metadata)
+            if install:
+                install(path)
+    elif policy:
         local = build.work / path.name
         _zip(local, project, contents, metadata)
         repaired = repair(
@@ -252,7 +264,12 @@ def wheel(
 
 
 def wheels(
-    project: Project, targets: list[Target], dest: Path, **build_options: bool
+    project: Project,
+    targets: list[Target],
+    dest: Path,
+    *,
+    validate: bool = False,
+    **build_options: bool,
 ) -> list[Path]:
     """Compile Blood once, then link and package each distinct ABI."""
     distinct: dict[str, Target] = {}
@@ -263,11 +280,17 @@ def wheels(
         if tag not in distinct or target.version < distinct[tag].version:
             distinct[tag] = target
     with build_dir(project, **build_options) as build:
-        if len(distinct) == 1:
+        if len(distinct) == 1 and not validate:
             return [wheel_from_build(build, next(iter(distinct.values())), dest)]
         # Finish all compilations and audits before replacing any previous
         # artifacts that a user might already have in their output directory.
         staged = [wheel_from_build(build, t, build.work / "output") for t in distinct.values()]
+        if validate:
+            from .validation import validate_wheel
+
+            for tag, path in zip(distinct, staged, strict=True):
+                group = {t.executable: t for t in targets if t.tag(project.abi3) == tag}
+                validate_wheel(project, path, list(group.values()), verbose=build.verbose)
         for path in staged:
             with atomic_output(dest / path.name) as temp:
                 shutil.copyfile(path, temp)

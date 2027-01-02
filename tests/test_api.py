@@ -13,7 +13,7 @@ from fibrin.toolchain import Target
 def test_explicit_api_and_module_initialization(tmp_path):
     root = create(tmp_path / "pricing")
     with (root / "pyproject.toml").open("a") as stream:
-        stream.write("\n[tool.fibrin]\nexplicit = true\n")
+        stream.write("\nexplicit = true\n")
     (root / "src/lib.blood").write_text(
         """\
 namespace pricing

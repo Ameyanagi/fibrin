@@ -30,6 +30,7 @@ fn call_expression(m: Module, f: Function) -> str {
         } else if p.mode == "move" {
             append_arg(mut args, "move a$i")
         } else { append_arg(mut args, "a$i") }
+        if p.layout == "layout" { append_arg(mut args, "layout$i") }
     }
     if f.kind == "record" {
         let cls = m.classes[f.owner.to_u64()]
@@ -238,7 +239,11 @@ fn blood_adapter(m: Module) -> str {
     }
     emit_errors(m, mut out)
     emit_conversions(m, mut out)
-    for i in 0..m.functions.len() { emit_adapter(m, m.functions[i], i, mut out) }
+    for i in 0..m.functions.len() {
+        out.push("\n// fibrin binding $i\n")
+        emit_adapter(m, m.functions[i], i, mut out)
+    }
+    out.push("\n// end bindings\n")
     for i in 0..m.classes.len() {
         let cls = m.classes[i]
         if cls.shared && cls.parent < 0 {

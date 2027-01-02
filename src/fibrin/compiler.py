@@ -15,12 +15,14 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from .descriptions import describe
+from .diagnostics import SourceMap
 from .errors import FibrinError
 from .manifest import Layout, NativeLink
 from .model import Interface, Module
 from .project import TOOLCHAIN, Project, cache_dir
 from .signatures import parse_signature
-from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
+from .toolchain import ROOT, Target, blood_env, blood_executable, blood_version, link, run
 
 RUNTIME = ROOT / "runtime"
 GENERATOR = ROOT / "generator"
@@ -47,17 +49,18 @@ def generator(verbose: bool = False) -> Path:
     compiler = blood_executable()
     env = blood_env(TOOLCHAIN, offline=True)
     key = hashlib.sha256()
-    key.update(run([compiler, "--version"], cwd=GENERATOR, env=env).encode())
+    key.update(blood_version(compiler, TOOLCHAIN, GENERATOR, env).encode())
     for name in ("BLOOD_CPU", "BLOOD_TOOLCHAIN"):
         key.update(env[name].encode())
     for path in sorted(GENERATOR.rglob("*.blood")):
         key.update(path.relative_to(GENERATOR).as_posix().encode())
         key.update(path.read_bytes())
-    dest = cache_dir() / f"fibrin-gen-{key.hexdigest()[:24]}"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    dest = cache_dir() / f"fibrin-gen-{key.hexdigest()[:24]}{suffix}"
     if not dest.is_file():
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix="generator-") as tmp:
             temp = Path(tmp)
-            binary = temp / "fibrin-gen"
+            binary = temp / ("fibrin-gen" + suffix)
             run(
                 [
                     compiler,
@@ -80,7 +83,7 @@ def generator(verbose: bool = False) -> Path:
 class Artifact:
     extension: Path
     stubs: Path
-    spec: Module
+    spec: Module | None  # A development cache hit needs no reflection.
     tag: str
 
 
@@ -97,6 +100,10 @@ class Build:
     link_args: tuple[str, ...] = field(default=(), init=False)
 
     @cached_property
+    def locations(self) -> SourceMap:
+        return SourceMap(self.project.root, self.project.namespace)
+
+    @cached_property
     def layout(self) -> Layout:
         return Layout.resolve(self.project)
 
@@ -108,19 +115,32 @@ class Build:
     def source(self) -> Path:
         return self.package / self.layout.source
 
+    @property
+    def store(self) -> Path:
+        return self.work / "store"
+
+    @cached_property
+    def compiler_version(self) -> str:
+        p = self.project
+        return blood_version(blood_executable(), p.toolchain, p.root, blood_env(p.toolchain, True))
+
     def blood(
         self, *args: str, quiet: bool = False, allowed_exit_codes: tuple[int, ...] = ()
     ) -> str:
         project = self.project
+        _ = self.compiler_version
         env = blood_env(project.toolchain, self.offline or not project.manifest)
-        return run(
-            [blood_executable(), "--db", str(self.work / "store"), *args],
-            cwd=self.package,
-            env=env,
-            verbose=self.verbose,
-            quiet=quiet,
-            allowed_exit_codes=allowed_exit_codes,
-        )
+        try:
+            return run(
+                [blood_executable(), "--db", str(self.store), *args],
+                cwd=self.package,
+                env=env,
+                verbose=self.verbose,
+                quiet=quiet,
+                allowed_exit_codes=allowed_exit_codes,
+            )
+        except FibrinError as exc:
+            raise FibrinError(self.locations.rewrite(str(exc))) from exc
 
     def has_tests(self) -> bool:
         """Distinguish an untested package from a compiler or test discovery error."""
@@ -163,7 +183,15 @@ class Build:
             target = self.source / "user" / relative
             target.parent.mkdir(exist_ok=True, parents=True)
             text = original.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^\s*namespace\s+", text):
+            injected = not re.search(r"(?m)^\s*namespace\s+", text)
+            self.locations.track(
+                target,
+                original,
+                int(injected),
+                self.package,
+                self.work / "package" / self.layout.workspace,
+            )
+            if injected:
                 text = f"namespace {p.namespace}\n" + text
             target.write_text(text, encoding="utf-8")
 
@@ -277,15 +305,23 @@ class Build:
         spec = Module(
             p.module, p.namespace, str(p.metadata.version), p.doc, rich_errors=p.rich_errors
         )
-        return Interface(spec, p.explicit, host=p.manifest is not None, externs=self.externs).load(
-            items
-        )
+        self.locations.symbols = {key: entry["file"] for key, entry in entries.items()}
+        try:
+            return Interface(
+                spec, p.explicit, host=p.manifest is not None, externs=self.externs
+            ).load(items)
+        except FibrinError as exc:
+            name, _, reason = str(exc).partition(": ")
+            if name in entries:
+                raise FibrinError(self.locations.describe(name, reason)) from exc
+            raise
 
     def generate(self) -> Module:
         if self._generated is not None:
             return self._generated
         self.stage()
         spec = self.interface()
+        describe(spec)
         schema = self.work / "interface.json"
         schema.write_text(json.dumps(asdict(spec), ensure_ascii=False), encoding="utf-8")
         run(
@@ -300,6 +336,7 @@ class Build:
         except SyntaxError as exc:
             raise FibrinError(f"invalid generated Python signature: {exc}") from exc
         shutil.copyfile(self.work / "bindings.blood", self.source / "fibrin_bindings.blood")
+        self.locations.adapters(self.work / "bindings.blood", [f.symbol for f in spec.functions])
         self._generated = spec
         return spec
 
@@ -367,6 +404,9 @@ class Build:
             for member in links:
                 member.manifest.write_text(member.original, encoding="utf-8")
 
+    def bridge(self, target: Target, flags: list[str]) -> Path | None:
+        return None
+
     def compile(self, target: Target) -> Artifact:
         p = self.project
         p.check_interpreter(target)
@@ -374,12 +414,25 @@ class Build:
         if p.gil_used:
             flags.append("-DFIBRIN_GIL_USED=1")
         spec = self.generate()
+        native = self.work / (p.leaf + target.suffix(p.abi3))
+        if target.platform == "win32":
+            from .windows import extension
+
+            extension(self, target, native, flags)
+            return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
         if not self._compiled:
             self.archive()
             self._compiled = True
-        native = self.work / (p.leaf + target.suffix(p.abi3))
         flags.extend(self.link_args)
-        link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
+        link(
+            self.work,
+            target,
+            native,
+            flags,
+            release=self.release,
+            verbose=self.verbose,
+            bridge=self.bridge(target, flags),
+        )
         return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
 
 
@@ -391,7 +444,14 @@ def build_dir(
     release: bool = True,
     strip: bool = False,
     offline: bool = False,
+    incremental: bool = False,
 ) -> Iterator[Build]:
+    if incremental and not release and os.environ.get("FIBRIN_KEEP_BUILD") != "1":
+        from .development import development_dir
+
+        with development_dir(project, verbose, strip, offline) as build:
+            yield build
+        return
     work = Path(tempfile.mkdtemp(dir=cache_dir(), prefix="work-"))
     try:
         yield Build(project, work, verbose, release, strip, offline)

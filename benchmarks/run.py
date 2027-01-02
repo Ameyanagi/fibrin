@@ -7,7 +7,6 @@ import datetime
 import itertools
 import json
 import platform
-import resource
 import statistics
 import subprocess
 import sys
@@ -93,10 +92,42 @@ def timings(arrays):
         assert np.all(x == 2.0)
         results["owned_1m"] = measure("a.scaled(x, 1.0)", a=a, x=x)
         results["borrowed_1m"] = measure("a.scale_in_place(x, 1.0)", a=a, x=x)
+        results["borrowed_16"] = measure("a.scale_in_place(x, 1.0)", a=a, x=x[:16])
+        if hasattr(a, "amplify_into"):
+            stereo = x.reshape(-1, 2)
+            dest = np.empty_like(stereo)
+            assert a.amplify_into(stereo, 2.0, out=dest) is dest
+            assert np.all(dest == 4.0) and np.all(stereo == 2.0)
+            assert a.read_matrix(stereo[::-1], 10, 1) == 2.0
+            results["borrowed_nd_1m"] = measure("a.amplify(x, 1.0)", a=a, x=stereo)
+            results["allocate_out_1m"] = measure("a.amplify_into(x, 1.0)", a=a, x=stereo)
+            results["reuse_out_1m"] = measure(
+                "a.amplify_into(x, 1.0, out=y)", a=a, x=stereo, y=dest
+            )
+            results["strided_read"] = measure("a.read_matrix(x, 10, 1)", a=a, x=stereo[::-1])
     return results
 
 
 def peak_mib():
+    if sys.platform == "win32":
+        import ctypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("size", ctypes.c_uint32),
+                ("faults", ctypes.c_uint32),
+                ("peak", ctypes.c_size_t),
+                ("other", ctypes.c_size_t * 7),
+            ]
+
+        counters = Counters()
+        counters.size = ctypes.sizeof(counters)
+        info = ctypes.windll.kernel32.K32GetProcessMemoryInfo
+        if not info(ctypes.c_void_p(-1), ctypes.byref(counters), counters.size):
+            raise ctypes.WinError()
+        return counters.peak / (1024**2)
+    import resource
+
     if sys.platform == "linux":
         # /proc reports this interpreter's high-water mark since exec().
         for line in Path("/proc/self/status").read_text().splitlines():
@@ -111,7 +142,21 @@ def peak_growth(case):
     import fibrin_bench as m
 
     obj = object()
-    if case in {"owned_1m", "borrowed_1m"}:
+    if case in {"borrowed_nd_1m", "reuse_out_1m", "allocate_out_1m"}:
+        import fibrin_arrays as a
+        import numpy as np
+
+        x = np.ones((MILLION // 2, 2), dtype=np.float64)
+        # Fault in every page of caller-owned storage before taking the peak.
+        dest = np.ones_like(x) if case == "reuse_out_1m" else None
+        before = peak_mib()
+        if case == "borrowed_nd_1m":
+            assert a.amplify(x, 2.0) is None and x[-1, 1] == 2.0
+        else:
+            y = a.amplify_into(x, 2.0, out=dest)
+            assert y[-1, 1] == 2.0 and x[-1, 1] == 1.0
+            assert dest is None or y is dest
+    elif case in {"owned_1m", "borrowed_1m"}:
         import fibrin_arrays as a
         import numpy as np
 
@@ -186,6 +231,8 @@ def main():
             unpack(ARRAYS, args.arrays_wheel, root)
             cases += ["owned_1m", "borrowed_1m"]
         times = worker(root, "timings+arrays" if arrays else "timings")
+        if "borrowed_nd_1m" in times:
+            cases += ["borrowed_nd_1m", "reuse_out_1m", "allocate_out_1m"]
         memory = {case: worker(root, case) for case in cases}
     host = (
         f"{platform.python_implementation()} {platform.python_version()} on {platform.platform()}"

@@ -2,7 +2,7 @@
 
 ## Verify your extension
 
-`fibrin verify` checks the generated bindings and stub syntax, runs the project's Blood tests, and builds a wheel from the same staged sources. It runs Python tests against the unpacked wheel, or imports the module if it finds no Python test suite. With no Blood tests, the default command reports that and proceeds to the wheel. Selecting specific tests, an engine or `--blood-only` requires matching Blood tests.
+`fibrin verify` checks the generated bindings and stub syntax, runs the project's Blood tests, and builds a wheel from the same staged sources. It imports the native module from the unpacked wheel in an isolated interpreter before running Python tests. Projects without a Python suite get this import check too. With no Blood tests, the default command reports that and proceeds to the wheel. Selecting specific tests, an engine or `--blood-only` requires matching Blood tests.
 
 ```sh
 fibrin verify examples/hello --engine both -- -q
@@ -13,11 +13,35 @@ fibrin verify examples/arrays --blood-only -k "squared length" --seed 12
 
 Use `--engine native` to test compiled code, `--engine vm` for the interpreter or `--engine both` for compatible suites. The default lets Blood select the engine. `--release` optimizes native tests and the wheel. Use `fibrin test` for the Python stage alone.
 
-Fibrin uses pytest when installed and otherwise runs unittest discovery in `tests/` or the project root. Select a runner with `--runner pytest` or `--runner unittest`. Arguments after `--` go to that runner. Pytest uses `--import-mode=append` by default to keep the fresh wheel ahead of older builds in the checkout. Install your test dependencies in the selected environment before running either command.
+Fibrin uses pytest when installed and otherwise runs unittest discovery in `tests/` or the project root. A pytest configuration can select other directories through `testpaths`. If pytest is missing, automatic discovery stops on function-style tests, pytest configuration, or files unittest would skip. A runner collecting zero tests fails, even on Python 3.11.
+
+Set `test-runner = "pytest"` in `[tool.fibrin]` to use the same runner locally and in CI. Override it with `--runner pytest` or `--runner unittest`. Arguments after `--` go to that runner. Pytest uses `--import-mode=append` by default to keep the fresh wheel ahead of older builds in the checkout. Install your test dependencies in the selected environment before running either command.
 
 New projects include a seeded Blood test. For shrinking and generated data, add `verify` to `test_deps` in the selected `package.blood` and keep `package.lock` with it. See the [example manifest](../examples/arrays/package.blood) and [properties](../examples/arrays/src/vectors_tests.blood). The first run needs the package available locally or online. After that, `--offline` prevents Blood from fetching dependencies.
 
 `--seed` and `--seeds` select the runner's seeded tests. Pass that seed to `verify.property` explicitly. Its `trials` parameter controls the number of cases inside each seed. For a Blood runner failure with a `bt1_` replay token, run `fibrin verify --blood-only --replay TOKEN`. A witness reported by the `verify` library goes in its own `replay` option. Both engines can run the pure tests in the example. Use Python tests for callbacks and other interactions with a live interpreter.
+
+## Compare Blood and Python
+
+`fibrin verify --bindings` adds a check between the Blood tests and the Python suite. Fibrin builds a separate reference library from the staged Blood sources without the generated Python adapter. Two isolated processes call the reference library and the actual wheel on the same inputs. This works with a new project, without any extra test dependencies.
+
+```sh
+fibrin verify examples/hello --bindings
+fibrin verify examples/arrays --binding scale_in_place --seed 42 --trials 100
+fibrin verify tests/fixtures/errors --binding count --binding lookup
+```
+
+Use this on deterministic, service-free module functions that are safe to call repeatedly with arbitrary inputs. The check runs your native code. Process separation protects the runner from crashes, but gives each process your normal permissions. Use `--binding NAME` with Python names to limit coverage. The command reports unsupported exports and fails if none can be checked or if an explicitly named export is unsupported.
+
+By default, each function gets 24 cases. These interleave fixed boundaries with draws from Blood's `std.Tape`, then check Python conversion failures separately. With binding checks enabled, `--seed` and `--trials` control the generated cases. Use `-k` and `--engine` to select ordinary Blood tests. Use a separate run for a Blood seed sweep or fuzzing.
+
+- Inputs and outputs include fixed-width integers, booleans, floats, complex numbers, strings, bytes, simple options, vectors and numeric arrays. Floating-point values and both components of a complex number travel as bits. The comparison distinguishes signed zeros and accepts different NaN payloads.
+- For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure. This includes rich failures with multiple concrete types and the platform-specific exception, error number and filename for `std.sys.IoError` and `std.os.Errno`.
+- Borrowed slices exercise writable storage, guards, defaults, wrong dtypes, misalignment, readonly exports, overlap and buffer release on success and failure. Fibrin checks the shape and identity of a supplied output and compares any changes to it, even on failure.
+- Install NumPy to check complex buffers, automatic allocation for `out=` and owned `py.Array` values. The generated inputs include transposed, reversed, broadcast and byte-swapped layouts. For an owned array, Fibrin checks that the caller's input stays unchanged and the result has independent, native-endian, C-contiguous storage. If the Blood function returns a shape that disagrees with the number of elements, the diagnostic includes both counts.
+- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests.
+
+On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
 
 ## Test Fibrin itself
 

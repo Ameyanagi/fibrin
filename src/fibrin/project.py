@@ -12,7 +12,7 @@ from typing import Any
 from pyproject_metadata import ConfigurationError, StandardMetadata
 
 from .errors import FibrinError
-from .manifest import source_directory
+from .manifest import pinned_toolchain, source_directory
 from .paths import contained as contained
 from .paths import files
 from .portability import validate_policy
@@ -72,6 +72,8 @@ class Project:
     compatibility: str = "native"
     native_inputs: tuple[str, ...] = ()
     rich_errors: bool = False
+    test_runner: str = "auto"
+    toolchain_source: str = "Fibrin default"
 
     @property
     def dist_name(self) -> str:
@@ -119,7 +121,21 @@ class Project:
         return [
             p
             for p in files(self.root, self.python_source, source=True)
-            if p.suffix not in (".pyc", ".pyo", ".pyd", ".so", ".dylib", ".a", ".o")
+            if p.suffix.lower()
+            not in (
+                ".pyc",
+                ".pyo",
+                ".pyd",
+                ".so",
+                ".dylib",
+                ".a",
+                ".o",
+                ".dll",
+                ".lib",
+                ".pdb",
+                ".exp",
+                ".obj",
+            )
         ]
 
     @classmethod
@@ -148,6 +164,7 @@ class Project:
             "python-source",
             "explicit",
             "rich-errors",
+            "test-runner",
             "toolchain",
             "abi3",
             "gil-used",
@@ -181,7 +198,18 @@ class Project:
         native_inputs = _patterns(root, table, "native-inputs")
         if native_inputs and manifest is None:
             raise FibrinError("native-inputs requires manifest-path")
-        toolchain = _get(table, "toolchain", TOOLCHAIN, str)
+        pin = pinned_toolchain(root, manifest) if manifest else None
+        toolchain = _get(table, "toolchain", pin[0] if pin else TOOLCHAIN, str)
+        if pin and toolchain != pin[0]:
+            raise FibrinError(
+                f"Blood toolchain mismatch: pyproject.toml pins {toolchain}, {pin[1]} pins {pin[0]}"
+            )
+        source_name = (
+            "pyproject.toml" if "toolchain" in table else pin[1] if pin else "Fibrin default"
+        )
+        runner = _get(table, "test-runner", "auto", str)
+        if runner not in {"auto", "pytest", "unittest"}:
+            raise FibrinError("test-runner must be auto, pytest or unittest")
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", toolchain):
             raise FibrinError("toolchain must be a Blood version like 0.0.30")
         abi3 = table.get("abi3")
@@ -208,6 +236,8 @@ class Project:
             validate_policy(_get(table, "compatibility", "native", str)),
             native_inputs,
             _get(table, "rich-errors", False, bool),
+            runner,
+            source_name,
         )
 
 

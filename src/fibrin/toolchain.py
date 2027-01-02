@@ -101,7 +101,8 @@ def blood_executable() -> str:
 
 
 def cc_command() -> list[str]:
-    command = shlex.split(os.environ.get("CC", "clang"))
+    value = os.environ.get("CC", "clang")
+    command = [value] if shutil.which(value) else shlex.split(value)
     if not command or not shutil.which(command[0]):
         raise FibrinError("install Clang, or select a C11 compiler with CC")
     command[0] = os.path.abspath(shutil.which(command[0]) or command[0])
@@ -110,13 +111,29 @@ def cc_command() -> list[str]:
 
 def blood_env(version: str, offline: bool = False) -> dict[str, str]:
     env = dict(os.environ)
-    env.setdefault("BLOOD_TOOLCHAIN", version)
+    requested = env.get("BLOOD_TOOLCHAIN", version)
+    if requested not in (version, "v" + version, "local"):
+        raise FibrinError(
+            f"BLOOD_TOOLCHAIN={requested} conflicts with Blood {version}. Unset BLOOD_TOOLCHAIN to use the project pin."
+        )
+    if requested != "local":
+        env["BLOOD_TOOLCHAIN"] = version
     env.setdefault("BLOOD_TOOLCHAIN_AUTO", "0")
     env.setdefault("BLOOD_JOBS", "2")
     env.setdefault("BLOOD_CPU", "generic")
     if offline:
         env["BLOOD_OFFLINE"] = "1"
     return env
+
+
+def blood_version(compiler: str, version: str, cwd: Path, env: dict[str, str]) -> str:
+    """A direct binary or a local toolchain can bypass Blood's version selector."""
+    value = run([compiler, "--version"], cwd=cwd, env=env).strip()
+    if not re.search(r"\bblood " + re.escape(version) + r"(?=\s|$)", value):
+        raise FibrinError(
+            f"expected Blood {version}, found {value}. Install the selected toolchain"
+        )
+    return value
 
 
 @dataclass(frozen=True)
@@ -142,8 +159,18 @@ class Target:
         target = cls(**json.loads(run([exe, "-I", "-c", _PROBE])))
         if target.impl != "cpython" or target.version[:2] < [3, 11]:
             raise FibrinError("this build requires CPython 3.11 or newer")
-        if target.platform not in ("linux", "darwin") or target.platform != sys.platform:
-            raise FibrinError("the Blood static-library target must be native Linux or macOS")
+        if target.platform not in ("linux", "darwin", "win32") or target.platform != sys.platform:
+            raise FibrinError("select a native Linux, macOS or Windows interpreter")
+        if target.platform == "win32":
+            if (
+                target.machine.lower() not in ("amd64", "x86_64")
+                or platform.machine().lower() not in ("amd64", "x86_64")
+                or target.wheel_platform.replace("-", "_") != "win_amd64"
+            ):
+                raise FibrinError("Windows builds require x64 CPython on Windows x64")
+            return target
+        if target.platform == "darwin" and target.machine != "arm64":
+            raise FibrinError("Blood static libraries on macOS require Apple Silicon (arm64)")
         if target.machine != platform.machine() or target.machine not in (
             "x86_64",
             "aarch64",
@@ -177,6 +204,8 @@ class Target:
     def suffix(self, abi3: bool | str | None) -> str:
         if not self.abi3_minor(abi3):
             return self.config["EXT_SUFFIX"]
+        if self.platform == "win32":
+            return ".pyd"
         return ".abi3t.so" if abi3 == "3.15t" else ".abi3.so"
 
     def tag(self, abi3: bool | str | None) -> str:
@@ -211,6 +240,10 @@ class Target:
             flags.append(f"-DPy_LIMITED_API=0x03{minor:02x}0000")
         if abi3 == "3.15t":
             flags.append("-DPy_TARGET_ABI3T=0x030f0000")
+        if self.platform == "win32":
+            if self.free_threaded and not minor:
+                flags.append("-DPy_GIL_DISABLED=1")
+            return flags
         symbol = f"PyModExport_{leaf}" if abi3 == "3.15t" else f"PyInit_{leaf}"
         if self.platform == "darwin":
             flags += [
@@ -231,17 +264,8 @@ class Target:
         return flags
 
 
-def link(
-    work: Path,
-    target: Target,
-    output: Path,
-    flags: list[str],
-    *,
-    release: bool,
-    verbose: bool,
-    embed: bool = False,
-) -> None:
-    command = [
+def _compile_args(release: bool, embed: bool = False) -> list[str]:
+    return [
         *cc_command(),
         "-std=c11",
         "-Wall",
@@ -256,6 +280,33 @@ def link(
         *shlex.split(os.environ.get("CFLAGS", "")),
         *(["-DFIBRIN_EMBED=1"] if embed else []),
         str(NATIVE / "fibrin.c"),
+    ]
+
+
+def compile_bridge(work: Path, output: Path, flags: list[str], verbose: bool) -> None:
+    """Compile a development adapter separately when we can reuse it across edits."""
+    defines = [f for f in flags if f.startswith(("-I", "-D", "-mmacosx-version-min="))]
+    run([*_compile_args(False), *defines, "-c", "-o", str(output)], cwd=work, verbose=verbose)
+
+
+def link(
+    work: Path,
+    target: Target,
+    output: Path,
+    flags: list[str],
+    *,
+    release: bool,
+    verbose: bool,
+    embed: bool = False,
+    bridge: Path | None = None,
+) -> None:
+    if bridge:
+        frontend = [*cc_command(), str(bridge)]
+        flags = [f for f in flags if not f.startswith(("-I", "-D"))]
+    else:
+        frontend = _compile_args(release, embed)
+    command = [
+        *frontend,
         "fibrin.a",
         *flags,
         *shlex.split(os.environ.get("LDFLAGS", "")),

@@ -27,6 +27,7 @@ pub struct Param {
     fallback: str
     display: str
     view: str
+    layout: str
 }
 
 @derive(std.Json)
@@ -45,6 +46,7 @@ pub struct Function {
     asyncio: bool
     show_error: bool
     borrow: bool
+    output_like: i64
     services: Vec<str>
     providers: Vec<str>
 }

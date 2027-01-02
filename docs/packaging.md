@@ -13,7 +13,7 @@ fibrin build --release --sdist
 
 The project contains `src/lib.blood` and `pyproject.toml`. Add public functions to the generated namespace. Use `fibrin check` to check your Blood code and the bindings, `fibrin stubgen -o typings` to inspect the generated Python interface, and `fibrin develop` to install an editable build in a virtual environment. Rebuild after changing Blood code.
 
-The build backend is `fibrin.backend`. The generated `[build-system]` table installs Fibrin from GitHub for isolated builds. You can pin the Git dependency to a commit. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
+The build backend is `fibrin.backend`. The generated `[build-system]` table pins the Fibrin version or the exact Git commit used to create the project. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
 
 `fibrin new` leaves the license of your project up to you. Set `project.license` and `project.license-files` in your own `pyproject.toml` when you choose one. The Fibrin runtime embedded in an extension is available under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE).
 
@@ -38,6 +38,16 @@ tally-tools/
 
 Fibrin includes files under `python/`. An existing `python/tally_tools/_native.pyi` or `python/tally_tools/py.typed` takes precedence over a generated file. Python changes to existing files are visible immediately after `develop`. Run `develop` again after adding files or rebuilding native code. The editable wheel points into `.fibrin/editable/` in the source tree. Distribute an ordinary wheel to other machines.
 
+## Rebuild after edits
+
+Run `fibrin develop --watch` in an activated virtual environment. Edit your Blood code, then open a fresh Python process when Fibrin says it is ready. A running process keeps its loaded extension. Press Ctrl+C to stop watching.
+
+The watcher also picks up added and deleted sources, Python files, package metadata, workspace members and declared native inputs. A build error leaves the last successful native module in place. Fix the file and the watcher retries. It reruns the installer when the editable wheel's metadata or target path changes.
+
+Development builds of `build`, `develop`, `test`, `check` and `stubgen` reuse Blood's project-specific compiler database. Each invocation stages a fresh source tree. With unchanged inputs, the wheel builder can reuse the native module and stubs. Edits that leave the generated C interface unchanged can reuse the compiled adapter. Custom native dependencies and external compiler flags disable final artifact reuse.
+
+Use `--no-cache` for a clean rebuild, or `fibrin clean` to discard this project's development cache without removing installed modules or `dist/`. Set `FIBRIN_CACHE_DIR` to choose a private cache directory. Release builds, `verify`, `publish` and isolated PEP 517 builds always use fresh project storage.
+
 ## Choose interpreters and ABIs
 
 ```sh
@@ -58,6 +68,22 @@ Pass `-i` once per installed interpreter. The first example needs two wheels. Bo
 | `--abi3t` | `abi3 = "3.15t"` | `cp315-abi3.abi3t` for standard and free-threaded CPython 3.15+ |
 
 Minimum stable ABI versions from 3.11 through 3.15 are supported. The target headers must be at least as new as the minimum. The Python package's `requires-python` constraint also applies. A dual-ABI build uses CPython 3.15's module export slots and relative instance storage. See [Python stable ABI documentation](https://docs.python.org/3/c-api/stable.html).
+
+## Windows x64
+
+Windows extension builds are experimental. Use x64 CPython with development headers and import libraries, the [Blood 0.0.30 Windows distribution](https://github.com/anomalyco/blood/releases/tag/v0.0.30), LLVM (`clang.exe` and `lld-link.exe`), the Visual Studio C++ build tools and a Windows SDK. Place Blood and LLVM on `PATH`. Start in a Developer PowerShell for x64.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
+fibrin new tally
+fibrin doctor tally --probe
+fibrin verify tally --bindings
+fibrin build tally --release
+```
+
+Fibrin compiles the C adapter and Blood code into one `.pyd` with Blood's Windows shared-library linker. It generates the C declarations in a temporary build and compares them with the final exports. Only the final module goes into the wheel. Put native build options in `Ffi.windows` in your package manifest. Standalone embedding is available on Linux and macOS. If your account cannot create symbolic links, use `develop --watch` to refresh Python files after edits.
 
 ## Build Linux wheels for distribution
 
@@ -94,7 +120,8 @@ include = ["tests", "docs/*.md"]
 | `namespace` | Blood namespace to scan for exported declarations. |
 | `source` | A Blood file or directory. Defaults to `src`, or the selected package's source directory. |
 | `python-source` | Directory of Python packages. Defaults to `python`. |
-| `toolchain` | Blood toolchain version. |
+| `toolchain` | Blood version. Fibrin inherits the workspace or package pin when present. Conflicting pins are errors. |
+| `test-runner` | Python test runner. Choose `auto`, `pytest` or `unittest`. |
 | `manifest-path` | Select a `package.blood` containing FFI permission for `fb_*` symbols. |
 | `native-inputs` | Extra project-relative file patterns to stage for native compilation and include in the source distribution. Requires `manifest-path`. |
 | `doc` | Override the extension module docstring. |
@@ -152,6 +179,12 @@ For example, a C source file using zlib can declare `common: Link { c_sources: [
 
 For a workspace, put `pyproject.toml` at or above `workspace.blood` and point `manifest-path` at the member to export. Keep the toolchain selection and `package.lock` at the workspace root. The build and source distribution preserve member paths, including sibling `.Path` dependencies and `members` patterns such as `"libs/*"`. Fibrin uses the selected package's `src` setting, then a `src/` subdirectory if present, then its own directory. Set `source` explicitly to limit the exported package to a file or subtree. The [workspace test](../tests/test_manifest.py) builds a wheel from an unpacked source archive and calls Blood, C and filesystem functions.
 
+## Check the toolchain
+
+Run `fibrin doctor [path]` to see the project’s Python ABI, wheel tag before any platform repair, and the source of the Blood pin. Add `--probe` to build offline and import the result or `--json` for a structured report. If your shell selects a different Blood version, unset `BLOOD_TOOLCHAIN`. Install the project version with `blood toolchain install 0.0.30` on Linux or macOS.
+
+New projects pin Fibrin to its exact release version. An installation from the Fibrin Git repository uses the recorded commit instead. When developing against a local checkout, install that checkout in the build environment and use `--no-build-isolation` for pip builds.
+
 ## Reproducibility and release checks
 
 Set `SOURCE_DATE_EPOCH` to a nonnegative Unix timestamp to control archive timestamps. Without it, Fibrin uses the earliest representable timestamps in the archive formats. Pin dependencies and the compiler for reproducibility. Set `BLOOD_JOBS` to control compiler parallelism. Use `--offline` to disable Blood dependency downloads. Python's build frontend controls its own dependency installation.
@@ -163,6 +196,18 @@ python -m pip install twine abi3audit
 fibrin publish --dry-run
 ```
 
-The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. `fibrin publish --dry-run` builds release artifacts and runs Twine's strict checks when available. It uploads nothing. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
+The backend accepts boolean `release`, `strip`, `offline` and `verbose` settings, as well as `abi3` and `compatibility`. Editable installs use the native platform. On Linux, publishing defaults to automatic portability repair. For a private index that accepts native Linux wheels, pass `--compatibility native` explicitly.
 
-Use `abi3audit --strict -v path/to/your.whl` with stable ABI wheels and test the installed wheel in a clean environment. Check the exact files you intend to publish. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.
+Use `fibrin build --validate` to check the exact wheel after any platform repair. Fibrin verifies archive paths and duplicates, the SHA-256 hashes and sizes in `RECORD`, distribution metadata, platform and ABI tags, the extension and its stub. It runs `abi3audit --strict` on stable wheels. Install `abi3audit` or Fibrin's `release` extra in the build environment.
+
+On Linux and macOS, Fibrin uses `nm` or `llvm-nm` to check that the extension exports only the Python initializer. On macOS, `otool` checks the deployment target and, for `pypi`, rejects absolute dependencies outside system library locations. Windows shared libraries include native Blood exports. When `llvm-readobj` is available, Fibrin also checks the initializer in their export table.
+
+For every selected interpreter, Fibrin compiles the stub and imports the unpacked extension outside the checkout. Install the extension's runtime dependencies in those interpreters first. A failed check leaves existing output wheels intact.
+
+`fibrin publish --dry-run` includes those checks, builds the source distribution and runs Twine's strict checks when available. It uploads nothing. The command `fibrin publish` without `--dry-run` performs a real upload with Twine or uv.
+
+## Release Fibrin itself
+
+The [release workflow](../.github/workflows/release.yml) accepts version tags that exactly match the Python package version, such as `v0.2.0a1`. Keep the version in `pyproject.toml`, the package, examples and test projects in sync. Configure the `pypi` GitHub environment and [PyPI trusted publisher](https://docs.pypi.org/trusted-publishers/using-a-publisher/) for the repository, workflow `release.yml` and environment `pypi` before tagging.
+
+After CI passes, the workflow builds the Fibrin wheel from its source archive. It installs that wheel outside the checkout and uses it to create, verify, build and import a new extension. The only files published are the Fibrin source archive and the Python build tool wheel. The sample extension stays in the test job.

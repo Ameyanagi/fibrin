@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -72,8 +73,8 @@ jobs:
         run: |
           PYTHONMALLOC=debug python -X dev -m pytest -q
           fibrin verify examples/hello --engine both
-          fibrin verify examples/arrays --engine both
-          fibrin verify tests/fixtures/errors --engine native --release
+          fibrin verify examples/arrays --engine both --bindings
+          fibrin verify tests/fixtures/errors --engine native --release --bindings
           fibrin verify tests/fixtures/errors --engine vm --blood-only -k portable
           fibrin run examples/embed.blood -- Ada
           fibrin run examples/hello -- Ada
@@ -141,3 +142,95 @@ jobs:
           fibrin check tests/fixtures/arrays --offline
           fibrin check tests/fixtures/errors --offline
           fibrin check benchmarks --offline
+
+  windows:
+    name: Windows x64 extension
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      BLOOD_JOBS: '2'
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Build and exercise Windows wheels with the native SDK
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'Blood archive digest mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $env:PATH = "$env:RUNNER_TEMP\blood\bin;C:\Program Files\LLVM\bin;$env:PATH"
+          blood --version
+          clang --version
+          python -m pip install . pytest numpy abi3audit twine
+          python -m pytest -q tests/test_windows.py
+          fibrin new win_example
+          fibrin doctor win_example --probe
+          fibrin verify win_example --offline --bindings
+          fibrin verify tests/fixtures/arrays --offline --binding read_matrix --binding amplify_into
+          fibrin build examples/hello --release -o full --no-abi3
+          fibrin build win_example --validate --release -o stable
+          abi3audit --strict (Get-ChildItem stable\*.whl).FullName
+          python -m pip install (Get-ChildItem full\*.whl).FullName
+          python -I -c "from hello import greet, Counter; assert greet() == 'Hello, world!'; assert Counter(40).increment(2) == 42"
+
+  benchmarks:
+    name: Release wheel regression checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_JOBS: '2'
+      BLOOD_CPU: generic
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          path: head
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - uses: anomalyco/blood/.github/actions/setup-blood@c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 # v0.0.30
+        with:
+          version: '0.0.30'
+          cache: 'false'
+      - name: Compare wheels on the same machine
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install numpy
+          build_benchmark_wheels() {
+            local revision="$1"
+            local env="$RUNNER_TEMP/$revision-env"
+            python -m venv "$env"
+            "$env/bin/python" -m pip install "./$revision"
+            for project in benchmarks tests/fixtures/arrays; do
+              "$env/bin/python" -m fibrin build "$revision/$project" \
+                --release --offline -o "$RUNNER_TEMP/$revision-wheels"
+            done
+          }
+          build_benchmark_wheels head
+          baseline=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            build_benchmark_wheels base
+            baseline=(--base "$RUNNER_TEMP/base-wheels")
+          fi
+          python head/benchmarks/compare.py --head "$RUNNER_TEMP/head-wheels" \
+            "${baseline[@]}" --summary "$GITHUB_STEP_SUMMARY"

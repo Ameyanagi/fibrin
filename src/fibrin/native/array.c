@@ -48,11 +48,22 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
     return NULL;
 }
 
-static int64_t check_layout(const Py_buffer *v, const char *dtype, bool *swap) {
+static const char *dtype_name(const char *code) {
+    const char *codes[] = {"i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f4", "f8", "c16", "b1"};
+    const char *names[] = {"int8",   "int16",  "int32",   "int64",   "uint8",      "uint16",
+                           "uint32", "uint64", "float32", "float64", "complex128", "bool"};
+    for (size_t i = 0; i < sizeof(codes) / sizeof(*codes); ++i)
+        if (!strcmp(code, codes[i])) return names[i];
+    return code;
+}
+
+static int64_t check_layout(const Py_buffer *v, const char *dtype, bool *swap, const char *where) {
     const char *actual = item_type(v, swap);
     if (!actual || strcmp(actual, dtype) != 0) {
-        PyErr_Format(PyExc_TypeError, "expected array dtype %s, got buffer format '%s' (%zd bytes)",
-                     dtype, v->format ? v->format : "B", v->itemsize);
+        PyErr_Format(PyExc_TypeError,
+                     "%s expected array dtype %s, got %s (buffer format '%s', %zd bytes)", where,
+                     dtype_name(dtype), actual ? dtype_name(actual) : "an unsupported dtype",
+                     v->format ? v->format : "B", v->itemsize);
         return -1;
     }
     if (v->ndim && !v->strides) {
@@ -90,7 +101,7 @@ int64_t fb_array_size(FbRef ref, const uint8_t *dtype, size_t len) {
     char expected[4] = {0};
     memcpy(expected, dtype, len);
     bool swap;
-    return check_layout(v, expected, &swap);
+    return check_layout(v, expected, &swap, "argument");
 }
 
 static int coordinates(const Py_buffer *v, const int64_t *input, size_t rank, Py_ssize_t *out) {
@@ -110,33 +121,137 @@ static int coordinates(const Py_buffer *v, const int64_t *input, size_t rank, Py
     return 0;
 }
 
-/* The frame owns each capsule until the kernel returns its loans or
- * fb_finish cleans up the frame, including on traps. */
-int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
-            bool write) {
-    FbRef obj = fb_arg(arg);
-    FbRef ref = obj ? fb_buffer(obj, write) : 0;
-    Py_buffer *v = ref ? fb_view(ref, write) : NULL;
-    if (!v) return -1;
-    bool swap;
-    int64_t count = check_layout(v, dtype, &swap);
-    if (count < 0) return -1;
-    if (v->ndim != 1 || !PyBuffer_IsContiguous(v, 'C') || v->suboffsets ||
-        (v->itemsize != 1 && swap) || (count && (uintptr_t)v->buf % alignment)) {
-        PyErr_SetString(
-            PyExc_BufferError,
-            "borrow requires a one-dimensional, contiguous, aligned buffer in native byte order");
+static PyObject *dimensions(const Py_ssize_t *items, int rank) {
+    PyObject *values = PyTuple_New(rank);
+    if (!values) return NULL;
+    for (int i = 0; i < rank; ++i) {
+        PyObject *v = PyLong_FromSsize_t(items[i]);
+        if (!v || PyTuple_SetItem(values, i, v) < 0) {
+            Py_DECREF(values);
+            return NULL;
+        }
+    }
+    return values;
+}
+
+/* Each successful export is owned by the frame, including on error, trap
+ * and re-entry. Finish Python callbacks before computing the final spans. */
+int fb_request(FbSpan *span, FbRef obj, bool write, const char *where) {
+    PyObject *value = obj ? fb_lookup(obj) : NULL;
+    if (!value) return -1;
+    if (!PyObject_CheckBuffer(value)) {
+        PyErr_Format(PyExc_TypeError, "%s expects a buffer, got %R", where,
+                     (PyObject *)Py_TYPE(value));
         return -1;
     }
-    for (size_t i = 0; count && i < index; i++) {
-        if (!spans[i].count || !(write || spans[i].writable)) continue;
-        uintptr_t a = (uintptr_t)v->buf, b = (uintptr_t)spans[i].data;
-        if (a <= b ? b - a < (size_t)v->len : a - b < spans[i].bytes) {
-            PyErr_SetString(PyExc_BufferError, "overlapping buffers with a writable argument");
+    FbRef ref = fb_buffer(obj, write);
+    span->view = ref ? fb_view(ref, write) : NULL;
+    span->writable = write;
+    span->where = where;
+    return span->view ? 0 : -1;
+}
+
+bool fb_needs_output(size_t arg) {
+    return !fb_provided(arg) || fb_frame->args[arg] == Py_None;
+}
+
+/* Allocate only when out is omitted. Zero initialization also gives kernels
+ * that write just part of the result deterministic, non-sensitive values. */
+FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const char *where) {
+    FbRef result;
+    if (fb_needs_output(arg)) {
+        PyObject *numpy = PyImport_ImportModule("numpy");
+        if (!numpy) return 0;
+        PyObject *shape = dimensions(like->view->shape, like->view->ndim);
+        PyObject *zeros = shape ? PyObject_CallMethod(numpy, "zeros", "Os", shape, dtype) : NULL;
+        Py_XDECREF(shape);
+        Py_DECREF(numpy);
+        if (!zeros) return 0;
+        result = fb_keep(zeros);
+    } else {
+        result = fb_arg(arg);
+    }
+    if (!result || fb_request(span, result, true, where) < 0) return 0;
+    Py_buffer *v = span->view, *source = like->view;
+    if (v->ndim != source->ndim ||
+        (v->ndim && memcmp(v->shape, source->shape, sizeof(Py_ssize_t) * v->ndim))) {
+        PyObject *expected = dimensions(source->shape, source->ndim);
+        PyObject *actual = expected ? dimensions(v->shape, v->ndim) : NULL;
+        if (actual)
+            PyErr_Format(PyExc_ValueError, "%s expected shape %R like %s, got %R", where, expected,
+                         like->where, actual);
+        Py_XDECREF(actual);
+        Py_XDECREF(expected);
+        return 0;
+    }
+    return result;
+}
+
+static int layout_error(FbSpan *span, const char *reason) {
+    Py_buffer *v = span->view;
+    PyObject *shape = dimensions(v->shape, v->ndim);
+    PyObject *strides = shape ? dimensions(v->strides, v->ndim) : NULL;
+    if (strides)
+        PyErr_Format(PyExc_BufferError, "%s borrow requires %s (ndim=%d, shape=%R, strides=%R)",
+                     span->where, reason, v->ndim, shape, strides);
+    Py_XDECREF(strides);
+    Py_XDECREF(shape);
+    return -1;
+}
+
+/* Only py.View<T> can see a non-contiguous export. Its private data span
+ * starts at the lowest address, with a separate logical origin. No raw mut
+ * slice may include holes or self-overlap, even for a single argument. */
+int fb_lend(FbSpan *spans, size_t index, const char *dtype, size_t alignment, bool nd, bool strided,
+            FbLayout *layout) {
+    FbSpan *span = &spans[index];
+    Py_buffer *v = span->view;
+    bool swap;
+    int64_t count = check_layout(v, dtype, &swap, span->where);
+    if (count < 0) return -1;
+    if (!nd && v->ndim != 1) return layout_error(span, "a one-dimensional buffer");
+    if (v->suboffsets) return layout_error(span, "direct storage without suboffsets");
+    if (v->itemsize != 1 && swap) return layout_error(span, "native byte order");
+    if (count && (uintptr_t)v->buf % alignment) return layout_error(span, "aligned storage");
+    if ((!strided || span->writable) && !PyBuffer_IsContiguous(v, 'C'))
+        return layout_error(span, "C-contiguous storage");
+    size_t before = 0, size = (size_t)v->len;
+    if (layout) {
+        layout->rank = (size_t)v->ndim;
+        layout->itemsize = (uint64_t)v->itemsize;
+        if (strided && count) size = (size_t)v->itemsize;
+        for (int i = 0; i < v->ndim; ++i) {
+            Py_ssize_t dim = v->shape[i], stride = v->strides[i];
+            layout->shape[i] = (uint64_t)dim;
+            layout->strides[i] = stride;
+            if (!strided || !count || dim <= 1) continue;
+            if (stride % v->itemsize) return layout_error(span, "whole-element strides");
+            size_t step = stride < 0 ? (size_t)0 - (size_t)stride : (size_t)stride;
+            if (step > ((size_t)PY_SSIZE_T_MAX - size) / (size_t)(dim - 1))
+                return layout_error(span, "a representable address range");
+            size_t delta = (size_t)(dim - 1) * step;
+            size += delta;
+            if (stride < 0) before += delta;
+        }
+        layout->origin = before / (size_t)v->itemsize;
+    }
+    uintptr_t a = (uintptr_t)v->buf;
+    if (a < before || UINTPTR_MAX - (a - before) < size)
+        return layout_error(span, "a representable address range");
+    a -= before;
+    for (size_t i = 0; size && i < index; i++) {
+        if (!spans[i].bytes || !(span->writable || spans[i].writable)) continue;
+        uintptr_t b = (uintptr_t)spans[i].data;
+        if (a <= b ? b - a < size : a - b < spans[i].bytes) {
+            PyErr_Format(PyExc_BufferError,
+                         "%s and %s have overlapping buffers with a writable argument",
+                         spans[i].where, span->where);
             return -1;
         }
     }
-    spans[index] = (FbSpan){v->buf, (size_t)count, (size_t)v->len, write};
+    span->data = (void *)a;
+    span->count = strided ? size / (size_t)v->itemsize : (size_t)count;
+    span->bytes = size;
     return 0;
 }
 
@@ -183,7 +298,7 @@ static int transfer(FbRef ref, bool one, const int64_t *indices, size_t rank, co
     Py_buffer *v = fb_view(ref, write);
     if (!v) return -1;
     bool swap;
-    int64_t length = check_layout(v, dtype, &swap);
+    int64_t length = check_layout(v, dtype, &swap, "argument");
     if (length < 0) return -1;
     if (width != (size_t)v->itemsize || count != (one ? 1u : (size_t)length)) {
         PyErr_SetString(PyExc_ValueError, "array value count does not match the buffer");

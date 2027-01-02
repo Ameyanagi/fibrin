@@ -50,6 +50,7 @@ class Param:
     fallback: str
     display: str
     view: str = ""
+    layout: str = ""
 
 
 @dataclass
@@ -68,6 +69,7 @@ class Function:
     asyncio: bool = False
     show_error: bool = False
     borrow: bool = False
+    output_like: int = -1
     services: list[str] = field(default_factory=list)
     providers: list[str] = field(default_factory=list)
 
@@ -630,7 +632,41 @@ class Interface:
             )
 
     def parameters(self, raw: list[RawParam], opts: dict) -> list[Param]:
+        # A py.Layout immediately after a slice describes that same export.
+        # It never consumes a Python argument or appears in its signature.
+        layouts: set[int] = set()
+        visible: list[RawParam] = []
+        for item in raw:
+            if self.local(item.ty) != "py.Layout":
+                visible.append(item)
+                continue
+            index = len(visible) - 1
+            if (
+                not opts.get("borrow")
+                or index < 0
+                or index in layouts
+                or not self.local(visible[-1].ty).startswith("[")
+                or item.mode
+                or item.default
+            ):
+                raise FibrinError("py.Layout must follow one borrowed numeric slice")
+            layouts.add(index)
+        raw = visible
         custom = "signature" in opts
+        if any(key in opts for key in ("nd", "out", "like")) and not opts.get("borrow"):
+            raise FibrinError("nd, out and like require @py(borrow)")
+        if ("out" in opts or "like" in opts) and (
+            not opts.get("out")
+            or not opts.get("like")
+            or not raw
+            or raw[-1].name != opts["out"]
+            or raw[-1].mode != "mut"
+            or custom
+            or any(p.name == "out" for p in raw[:-1])
+        ):
+            raise FibrinError(
+                'use @py(borrow, out="dest", like="source") with a final mut slice and no custom signature'
+            )
         if custom and opts.get("kw_only"):
             raise FibrinError("put '*' in the signature instead of combining signature and kw_only")
         if custom:
@@ -652,23 +688,36 @@ class Interface:
             params = [
                 inspect.Parameter(p.name, kind, default=default_value(p.default)) for p in raw
             ]
+            if "out" in opts:
+                params[-1] = inspect.Parameter("out", inspect.Parameter.KEYWORD_ONLY, default=None)
             try:
                 inspect.Signature(params)
             except ValueError as exc:
                 raise FibrinError(str(exc)) from exc
 
-        result = []
+        result: list[Param] = []
         for p, param in zip(raw, params, strict=True):
             view = ""
+            layout = ""
+            is_output = "out" in opts and p is raw[-1]
             if opts.get("borrow"):
                 ty_name = self.local(p.ty)
-                if ty_name.startswith("[") and ty_name.endswith("]"):
-                    view = ty_name[1:-1]
+                as_view = ty_name.startswith("py.View<") and ty_name.endswith(">")
+                if as_view or (ty_name.startswith("[") and ty_name.endswith("]")):
+                    view = ty_name[8:-1] if as_view else ty_name[1:-1]
+                    if as_view and p.mode:
+                        raise FibrinError("py.View is read-only. Use a mut slice for writable data")
+                    if as_view:
+                        layout = "view"
+                    elif len(result) in layouts:
+                        layout = "layout"
+                    elif opts.get("nd"):
+                        layout = "nd"
                     if view not in _SLICE_ELEMENTS or p.mode == "move":
                         raise FibrinError(
                             "borrow requires slices of fixed-width integers, floats or py.Complex"
                         )
-                    if p.default or param.default is not MISSING:
+                    if p.default or (param.default is not MISSING and not is_output):
                         raise FibrinError("a borrowed slice cannot have a default")
                 elif ty_name not in _KERNEL_SCALARS:
                     raise FibrinError("borrow accepts numeric slices and scalar arguments only")
@@ -678,7 +727,7 @@ class Interface:
                 raise FibrinError(
                     "only the class receiver may be mut. Use py.Buffer or @py(borrow) with a numeric slice"
                 )
-            ty = self.resolve(p.ty, read=not opts.get("borrow"))
+            ty = self.resolve(f"[{view}]" if view else p.ty, read=not opts.get("borrow"))
             resolved = self.mod.types[ty]
             param_kind = _PARAM_KIND[param.kind]
             if param_kind == "args" and resolved.kind not in ("Vec", "py.Object"):
@@ -687,7 +736,9 @@ class Interface:
                 resolved.blood.startswith("Map<str,") or resolved.kind == "py.Object"
             ):
                 raise FibrinError("**kwargs needs Map<str, T> or py.Object")
-            if custom and param.default is not MISSING:
+            if is_output:
+                fallback = "None"
+            elif custom and param.default is not MISSING:
                 fallback = blood_literal(param.default, resolved.blood)
             else:
                 fallback = "" if custom else p.default
@@ -696,7 +747,9 @@ class Interface:
                 if param.default is MISSING
                 else ("..." if param.default is Ellipsis else ascii(param.default))
             )
-            result.append(Param(param.name, ty, param_kind, p.mode, fallback, display, view))
+            result.append(
+                Param(param.name, ty, param_kind, p.mode, fallback, display, view, layout)
+            )
         return result
 
     def add_property(self, fn: Function) -> None:
@@ -910,8 +963,8 @@ class Interface:
     def add_function(self, item: dict, doc: str, opts: dict) -> None:
         validate_options(
             opts,
-            "nogil asyncio kw_only init constructor staticmethod classmethod show_error borrow",
-            "signature error",
+            "nogil asyncio kw_only init constructor staticmethod classmethod show_error borrow nd",
+            "signature error out like",
             "getter setter",
         )
         path = item["name"].removeprefix(self.mod.namespace + ".").split(".")
@@ -1020,6 +1073,7 @@ class Interface:
             raise FibrinError("a property needs an instance receiver")
         args = self.parameters(sig.params, opts)
         result = self.resolve(sig.result, write=True)
+        output_like = -1
         if opts.get("borrow"):
             if kind not in ("function", "static") or opts.get("asyncio") or sig.needs:
                 raise FibrinError(
@@ -1032,6 +1086,21 @@ class Interface:
                 value = self.mod.types[value.children[0]]
             if value.kind not in _KERNEL_SCALARS | {"()"}:
                 raise FibrinError("borrow requires a scalar or unit result")
+            if "out" in opts:
+                output_like = next(
+                    (
+                        i
+                        for i, arg in enumerate(args[:-1])
+                        if arg.name == opts["like"] and arg.view and arg.mode != "mut"
+                    ),
+                    -1,
+                )
+                if value.kind != "()" or output_like < 0:
+                    raise FibrinError(
+                        "out requires a unit result and like must name a read-only input slice"
+                    )
+                if args[output_like].layout and not args[-1].layout:
+                    args[-1].layout = "nd"
         failures = self.resolve_failures(sig.failures, opts.get("show_error", False))
         error = identifier(opts["error"], "exception name") if "error" in opts else ""
         if self.mod.rich_errors:
@@ -1057,6 +1126,7 @@ class Interface:
             asyncio=opts.get("asyncio", False),
             show_error=opts.get("show_error", False),
             borrow=opts.get("borrow", False),
+            output_like=output_like,
             services=services,
             providers=providers,
         )

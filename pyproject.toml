@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fibrin"
-version = "0.1.0a1"
+version = "0.2.0a1"
 description = "Native Python extensions in Blood and Python embedding for Blood"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
@@ -53,7 +53,7 @@ include = ["fibrin", "fibrin.*"]
 
 [tool.setuptools.package-data]
 fibrin = [
-    "py.typed", "native/*.h", "native/*.c",
+    "py.typed", "verification/*.blood", "native/*.h", "native/*.c",
     "runtime/package.blood", "runtime/src/*.blood",
     "generator/package.blood", "generator/src/*.blood",
 ]

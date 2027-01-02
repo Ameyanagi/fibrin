@@ -28,7 +28,7 @@ assert Counter(40).increment(by=2) == 42
 
 ## Try it
 
-Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS), Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
+Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS), Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+. For Windows x64, see the [experimental Windows instructions](docs/packaging.md#windows-x64).
 
 ```sh
 blood toolchain install 0.0.30
@@ -38,11 +38,13 @@ python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
 fibrin doctor
 fibrin new demo
 cd demo
-fibrin verify
+fibrin verify --bindings
 fibrin develop
 python -c 'import demo; print(demo.add(19, 23))'
 fibrin build --release --sdist
 ```
+
+`verify --bindings` calls the same function directly in Blood and through the built Python wheel. It compares results, exceptions and changes to writable buffers. If they differ, it tries smaller inputs and prints a replay command. See [which functions it can check](docs/testing.md#compare-blood-and-python).
 
 The last command writes a native wheel and a source archive under `dist/`. The wheel contains the compiled module and a generated `.pyi` file. Users installing the wheel do not need Blood, Fibrin or Clang.
 
@@ -157,7 +159,21 @@ pub fn scaled(move a: py.Array<f64>, by: f64) -> py.Array<f64> {
 }
 ```
 
-Use `@py(borrow, nogil)` with a numeric slice for [zero-copy loops](docs/arrays.md#zero-copy-numeric-loops) on contiguous vectors. Use `py.Buffer` to change individual elements of a strided array. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
+Use `@py(borrow, nogil)` with a numeric slice for [zero-copy loops](docs/arrays.md#zero-copy-numeric-loops) on contiguous vectors. Add `nd` to accept any rank, use `py.Layout` for shape and strides, or take a read-only `py.View<T>` for strided data. The [matrix example](examples/arrays/README.md#use-a-numpy-matrix) shows how to reuse an output buffer.
+
+```python
+import numpy as np
+from vector_math import amplify_into, read_matrix
+
+x = np.arange(12.0).reshape(3, 4)
+assert read_matrix(x.T[::-1], 0, 1) == 7
+y = amplify_into(x, 2)
+assert amplify_into(x, 3, out=y) is y
+```
+
+Use `py.Buffer` to change individual elements of a strided array. Input conversion uses Python's buffer protocol. Only returning a NumPy array or requesting NumPy coercion imports NumPy. See [numeric arrays and scientific Python](docs/arrays.md).
+
+The [Fibrin examples](https://github.com/Ameyanagi/fibrin-examples) cover NumPy audio, structured exceptions and a wrapper around Bloodshot’s renderer.
 
 The [performance guide](docs/performance.md) compares conversion costs, class reads and peak memory. Run `python benchmarks/run.py --arrays` to measure release wheels on your machine.
 
@@ -181,14 +197,16 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin stubgen` | Write Python type hints to disk |
 | `fibrin test` | Run pytest or unittest against a freshly built wheel |
 | `fibrin verify` | Check the bindings, run Blood tests and properties, then test the wheel |
-| `fibrin develop` | Install into a virtual environment. Rerun after Blood changes |
-| `fibrin build -r --sdist` | Build an optimized wheel and source archive |
+| `fibrin verify --bindings` | Also compare generated Python calls with direct Blood calls |
+| `fibrin develop` | Install into a virtual environment. Add `--watch` to rebuild after edits |
+| `fibrin clean` | Clear this project's development build cache |
+| `fibrin build -r --sdist --validate` | Build an optimized wheel and source archive, then check the wheel on each selected interpreter |
 | `fibrin sdist` | Create only the source distribution |
-| `fibrin publish --dry-run` | Build release artifacts locally and run Twine checks when available |
+| `fibrin publish --dry-run` | Validate release artifacts locally without uploading |
 | `fibrin run` and `fibrin embed` | Run or compile a program embedding Python |
-| `fibrin doctor` | Inspect interpreter, headers and compilers |
+| `fibrin doctor [PATH] --probe` | Check the selected toolchain and ABI, build offline and import the extension |
 
-The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects currently reference Fibrin's Git branch for isolated builds. Pin a tested commit for reproducible builds.
+The PEP 517 and 660 backend is `fibrin.backend`. For a local checkout installed in the current environment, `pip install --no-build-isolation -e .` works inside a generated project. Generated projects pin the installed Fibrin version or Git revision and Blood toolchain.
 
 For multi-interpreter builds, mixed projects, portable Linux wheels and Python build settings, see [Build and distribute an extension](docs/packaging.md).
 
@@ -197,7 +215,7 @@ For multi-interpreter builds, mixed projects, portable Linux wheels and Python b
 - Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, enums with or without payloads, structs, and dynamic Python objects.
 - Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
 - Standard CPython stable ABI from 3.11, version-specific builds, free-threaded CPython, and per-interpreter state.
-- Native Linux and Apple Silicon builds. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
+- Native Linux and Apple Silicon builds, plus experimental Windows x64 extensions. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
 
 ## Development
 

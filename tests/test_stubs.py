@@ -17,6 +17,19 @@ def check_stubs(tmp_path, *files):
     assert check.returncode == 0, check.stdout + check.stderr
 
 
+def test_minimal_stub_keeps_its_help_and_only_required_imports(tmp_path):
+    import ast
+
+    root = create(tmp_path / "math_demo")
+    assert main(["stubgen", str(root), "-o", str(tmp_path)]) == 0
+    source = (tmp_path / "math_demo.pyi").read_text()
+    assert "from typing import Final\n" in source
+    assert "from enum" not in source and "__future__" not in source
+    function = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef))
+    assert len(function.body) == 1
+    assert ast.get_docstring(function) == "Return the sum of two integers."
+
+
 def test_rich_error_stubs(rich, tmp_path):
     stub = Path(rich.__file__).with_name("fibrin_errors.pyi").read_text()
     assert all(key not in stub for key in ("secret:", "hidden:", "internal:"))

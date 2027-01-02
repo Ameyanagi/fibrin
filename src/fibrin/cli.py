@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -15,11 +16,13 @@ from pathlib import Path
 from . import __version__
 from .compiler import Build, build_dir
 from .distribution import atomic_output, sdist, source_files, wheel, wheel_from_build, wheels
+from .doctor import doctor
 from .embedding import embed, script_project
 from .errors import FibrinError
-from .project import TOOLCHAIN, Project, cache_dir
+from .project import Project, cache_dir
 from .scaffold import create
-from .toolchain import Target, blood_env, blood_executable, cc_command, run
+from .testing import test_wheel
+from .toolchain import Target, run
 
 
 def _common(p: argparse.ArgumentParser, *, multiple: bool = False) -> None:
@@ -41,6 +44,8 @@ def parser() -> argparse.ArgumentParser:
     )
     root.add_argument("-V", "--version", action="version", version=f"fibrin {__version__}")
     commands = root.add_subparsers(dest="cmd", title="commands", required=True)
+    clean = commands.add_parser("clean", help="clear this project's development build cache")
+    clean.add_argument("path", type=Path, nargs="?", default=Path.cwd())
     for cmd, help_ in (("new", "create a project"), ("init", "initialize an existing directory")):
         p = commands.add_parser(cmd, help=help_)
         if cmd == "init":
@@ -104,11 +109,32 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("-o", "--out", type=Path, help="output directory (default: dist)")
         if cmd == "build":
             p.add_argument("--sdist", action="store_true", help="also build the source archive")
+            p.add_argument(
+                "--validate",
+                action="store_true",
+                help="check wheel contents, ABI and imports before writing output",
+            )
+        if cmd in ("build", "check", "stubgen", "test", "develop"):
+            p.add_argument("--no-cache", action="store_true", help="use a fresh development build")
         if cmd == "develop":
+            p.add_argument("--watch", action="store_true", help="rebuild after source changes")
             p.add_argument("--no-deps", action="store_true", help="do not install dependencies")
         if cmd in ("test", "verify"):
             p.add_argument("--runner", choices=("auto", "pytest", "unittest"), default="auto")
         if cmd == "verify":
+            p.add_argument(
+                "--bindings",
+                action="store_true",
+                help="compare service-free functions with direct Blood calls",
+            )
+            p.add_argument(
+                "--binding",
+                dest="bindings_named",
+                action="append",
+                default=[],
+                metavar="NAME",
+                help="verify this Python function (repeatable)",
+            )
             p.add_argument("--blood-only", action="store_true", help="skip wheel and Python tests")
             p.add_argument("--engine", choices=("auto", "native", "vm", "both"), default="auto")
             p.add_argument(
@@ -120,10 +146,18 @@ def parser() -> argparse.ArgumentParser:
                 help="select Blood tests (repeatable)",
             )
             select = p.add_mutually_exclusive_group()
-            select.add_argument("--seed", metavar="N", type=int, help="run one Blood seed")
+            select.add_argument(
+                "--seed", metavar="N", type=int, help="seed Blood tests or generated binding cases"
+            )
             select.add_argument("--seeds", metavar="[START:]COUNT", help="sweep Blood seeds")
-            select.add_argument("--trials", metavar="N", type=int, help="set Blood test trials")
-            select.add_argument("--replay", metavar="TOKEN", help="replay a Blood test failure")
+            p.add_argument(
+                "--trials", metavar="N", type=int, help="set trials per binding or Blood test"
+            )
+            select.add_argument(
+                "--replay",
+                metavar="TOKEN",
+                help="replay a Blood test (bt1_) or binding mismatch (fb1_)",
+            )
             select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
             p.add_argument(
@@ -149,7 +183,12 @@ def parser() -> argparse.ArgumentParser:
         if cmd == "embed":
             p.add_argument("-o", "--out", type=Path, help="executable path")
     doctor = commands.add_parser("doctor", help="check the Python and native toolchains")
+    doctor.add_argument("path", nargs="?", type=Path, help="Fibrin project or pyproject.toml")
     doctor.add_argument("-i", "--interpreter", metavar="PYTHON")
+    doctor.add_argument("--json", action="store_true", help="emit a machine-readable report")
+    doctor.add_argument(
+        "--probe", action="store_true", help="build and import this project offline"
+    )
     return root
 
 
@@ -158,7 +197,8 @@ def _target(opts: argparse.Namespace) -> Target:
     if isinstance(interpreter, list):
         interpreter = interpreter[0]
     if not interpreter and os.environ.get("VIRTUAL_ENV"):
-        interpreter = str(Path(os.environ["VIRTUAL_ENV"]) / "bin" / "python")
+        executable = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+        interpreter = str(Path(os.environ["VIRTUAL_ENV"]) / executable)
     return Target.detect(interpreter)
 
 
@@ -181,56 +221,68 @@ def _install(target: Target, project: Project, archive: Path, no_deps: bool) -> 
     return subprocess.call([*cmd, str(archive)])
 
 
-def _test(
-    project: Project,
-    target: Target,
-    archive: Path,
-    runner: str,
-    extra: list[str],
-    *,
-    smoke: bool = False,
-) -> int:
-    tree = archive.parent / "installed"
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(tree)
-    env = os.environ.copy()
-    # -P keeps a stale extension in the working directory from taking
-    # precedence over the newly built wheel.
-    env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (str(tree), str(project.root), env.get("PYTHONPATH")))
-    )
-    python = [target.executable, "-P"]
-    if smoke:
-        probe = "import importlib, sys; importlib.import_module(sys.argv[1])"
-        print(f"Checking import of {project.module} from the wheel", flush=True)
-        return subprocess.call([*python, "-c", probe, project.module], cwd=project.root, env=env)
-    if runner == "auto":
-        probe = "import importlib.util; print('pytest' if importlib.util.find_spec('pytest') else 'unittest')"
-        runner = run([*python, "-c", probe], cwd=project.root, env=env).strip()
-    if runner == "pytest":
-        # Pytest's default prepend mode can move the checkout ahead of the
-        # wheel when the tests themselves are a package.
-        args = ["pytest", "--import-mode=append"]
-    else:
-        start = "tests" if (project.root / "tests").is_dir() else "."
-        args = ["unittest", "discover", "-s", start]
-    return subprocess.call([*python, "-m", *args, *extra], cwd=project.root, env=env)
+def _develop(target: Target, opts: argparse.Namespace, options: dict[str, bool]) -> int:
+    from .development import watch
+
+    if not target.venv:
+        raise FibrinError("activate a virtual environment or use -i /path/to/venv/bin/python")
+    installed: bytes | None = None
+
+    def rebuild(project: Project) -> int:
+        nonlocal installed
+        if opts.abi3 is not None:
+            project = replace(project, abi3=opts.abi3)
+        # An editable wheel contains just metadata and the shadow directory's
+        # .pth file. Its RECORD changes precisely when it needs reinstalling.
+        record: bytes | None = None
+
+        def install(path: Path) -> None:
+            nonlocal record
+            with zipfile.ZipFile(path) as z:
+                record = z.read(project.dist_info + "/RECORD")
+            if record != installed and _install(target, project, path, opts.no_deps):
+                raise FibrinError(f"could not install {project.metadata.name}")
+
+        with build_dir(project, **options) as build:
+            wheel_from_build(build, target, build.work / "dist", editable=True, install=install)
+        installed = record
+        return 0
+
+    if opts.watch:
+        watch(opts.path, rebuild)
+        return 0
+    return rebuild(Project.load(opts.path))
 
 
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
+    if opts.trials is not None and (
+        opts.replay
+        or opts.fuzz
+        or opts.seeds
+        or (opts.seed is not None and not (opts.bindings or opts.bindings_named))
+    ):
+        raise FibrinError("use --trials and --seed together only for --bindings")
     if opts.replay and opts.filters:
         raise FibrinError("--replay identifies one Blood test. Remove -k to replay it")
+    replay = opts.replay if opts.replay and opts.replay.startswith("fb1_") else None
+    bindings = bool(opts.bindings or opts.bindings_named or replay)
+    if bindings and (opts.blood_only or opts.fuzz or opts.seeds or (opts.replay and not replay)):
+        raise FibrinError("use --bindings with --seed, --trials or a Fibrin replay token")
+    if replay and (opts.bindings_named or extra or opts.runner != "auto"):
+        raise FibrinError("a Fibrin replay selects one binding and does not run Python tests")
     spec = build.generate()
     build.blood("check")
     print(f"Checked {spec.name} ({len(spec.functions)} bindings)", flush=True)
     selection = [arg for text in opts.filters for arg in ("-k", text)]
     for option in ("seed", "seeds", "trials", "replay", "fuzz"):
+        if bindings and option in ("seed", "trials", "replay"):
+            continue
         value = getattr(opts, option)
         if value is not None:
             selection.extend([f"--{option}", str(value)])
-    if opts.blood_only or selection or opts.engine != "auto" or build.has_tests():
+    if not replay and (opts.blood_only or selection or opts.engine != "auto" or build.has_tests()):
         engines = ("native", "vm") if opts.engine == "both" else (opts.engine,)
         for engine in engines:
             args = [] if engine == "auto" else ["--engine", engine]
@@ -238,15 +290,27 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
                 args.append("--release")
             result = build.blood("test", *args, *selection, quiet=True)
             print(f"Blood ({engine}) {result.strip()}", flush=True)
-    else:
+    elif not replay:
         print("No Blood tests found", flush=True)
     if opts.blood_only:
         return 0
-    root = build.project.root
-    tests = (root / "tests").is_dir() or any(root.glob("test_*.py")) or any(root.glob("*_test.py"))
-    smoke = not tests and not extra and opts.runner == "auto"
     path = wheel_from_build(build, target, build.work / "dist")
-    return _test(build.project, target, path, opts.runner, extra, smoke=smoke)
+    if bindings:
+        from .verification import verify_bindings
+
+        verify_bindings(
+            build,
+            spec,
+            path,
+            target,
+            opts.bindings_named,
+            opts.seed or 0,
+            opts.trials if opts.trials is not None else 24,
+            replay,
+        )
+        if replay:
+            return 0
+    return test_wheel(build.project, target, path, opts.runner, extra, allow_smoke=True)
 
 
 def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
@@ -279,22 +343,23 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         project = Project.load(opts.path)
         print(sdist(project, opts.out or project.root / "dist"))
         return 0
+    if cmd == "clean":
+        from .development import clean
+
+        project = Project.load(opts.path)
+        clean(project)
+        print(f"Cleared the development build cache for {project.root}")
+        return 0
     target = _target(opts)
     if cmd == "doctor":
-        print(f"fibrin {__version__}")
-        print(f"{target.executable} ({target.tag(None)})")
-        target.headers()
-        print(
-            run([blood_executable(), "--version"], env=blood_env(TOOLCHAIN, offline=True)).strip()
-        )
-        print(run([*cc_command(), "--version"]).splitlines()[0])
-        return 0
+        return doctor(target, opts.path, machine=opts.json, probe=opts.probe)
 
     build_opts = dict(
         verbose=opts.verbose,
         release=opts.release or cmd == "publish",
         strip=getattr(opts, "strip", False),
         offline=opts.offline,
+        incremental=not getattr(opts, "no_cache", True),
     )
     if cmd in ("embed", "run"):
         standalone = not opts.script.is_dir() and opts.script.name != "pyproject.toml"
@@ -316,6 +381,8 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
             print(path)
             return 0
 
+    if cmd == "develop":
+        return _develop(target, opts, build_opts)
     project = Project.load(opts.path)
     if opts.abi3 is not None:
         project = replace(project, abi3=opts.abi3)
@@ -336,20 +403,18 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
                     shutil.copyfile(stubs, temp)
                 print(path)
         return 0
-    if cmd in ("develop", "test"):
-        if cmd == "develop" and not target.venv:
-            raise FibrinError("activate a virtual environment or use -i /path/to/venv/bin/python")
+    if cmd == "test":
         with tempfile.TemporaryDirectory(dir=cache_dir(), prefix="dev-") as tmp:
-            path = wheel(project, target, Path(tmp), editable=cmd == "develop", **build_opts)
-            if cmd == "test":
-                return _test(project, target, path, opts.runner, extra)
-            return _install(target, project, path, opts.no_deps)
+            path = wheel(project, target, Path(tmp), **build_opts)
+            return test_wheel(project, target, path, opts.runner, extra)
     if opts.compatibility is not None:
         project = replace(project, compatibility=opts.compatibility)
     elif cmd == "publish" and project.compatibility == "native":
         project = replace(project, compatibility="pypi")
     targets = [target, *(Target.detect(exe) for exe in (opts.interpreter or [])[1:])]
-    artifacts = wheels(project, targets, dest, **build_opts)
+    artifacts = wheels(
+        project, targets, dest, validate=cmd == "publish" or opts.validate, **build_opts
+    )
     if cmd == "publish" or opts.sdist:
         artifacts.append(sdist(project, dest))
     for artifact in artifacts:
@@ -369,7 +434,10 @@ def main(args: list[str] | None = None) -> int:
     try:
         return dispatch(opts, extra)
     except (FibrinError, OSError) as exc:
-        print(f"fibrin: {exc}", file=sys.stderr)
+        if getattr(opts, "json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}))
+        else:
+            print(f"fibrin: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

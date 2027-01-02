@@ -34,18 +34,20 @@ def _fields(path: Path, text: str, fields: tuple[str, ...]) -> Iterable[_Field]:
     matches = [m for m in _TOKENS.finditer(text) if not m[0].startswith("//")]
     tokens = [m[0] for m in matches]
     depth = 0
-    section = ""
+    sections = [""]
     for i, key in enumerate(tokens[:-2]):
         if key == "{":
             depth += 1
+            sections.append(sections[-1])
             if i >= 3 and tokens[i - 1] == "Link" and tokens[i - 2] == ":":
-                section = tokens[i - 3]
+                sections[-1] = tokens[i - 3]
         elif key == "}":
             depth -= 1
-            section = ""
+            if len(sections) > 1:
+                sections.pop()
         if key not in fields or tokens[i + 1] != ":":
             continue
-        if key == "name" and depth != 1:
+        if key in ("name", "toolchain") and depth != 1:
             continue
         start = end = i + 2
         if tokens[start] == "[":
@@ -68,7 +70,9 @@ def _fields(path: Path, text: str, fields: tuple[str, ...]) -> Iterable[_Field]:
                 raise FibrinError(f"{path}: expected a nonempty string in {key}")
             values.append(value)
         if values:
-            yield _Field(key, tuple(values), matches[start].start(), matches[end].end(), section)
+            yield _Field(
+                key, tuple(values), matches[start].start(), matches[end].end(), sections[-1]
+            )
 
 
 def _paths(manifest: Path, *fields: str) -> dict[str, list[str]]:
@@ -133,14 +137,30 @@ def source_directory(manifest: Path) -> Path:
     return src if src.is_dir() else manifest.parent
 
 
-def _workspace(project: Project, manifest: Path) -> Path | None:
+def _workspace(root: Path, manifest: Path) -> Path | None:
     for directory in manifest.parents:
         path = directory / "workspace.blood"
         if path.is_file():
-            return contained(project.root, path.relative_to(project.root))
-        if directory == project.root:
+            return contained(root, path.relative_to(root))
+        if directory == root:
             break
     return None
+
+
+def pinned_toolchain(root: Path, manifest: Path) -> tuple[str, str] | None:
+    """Read only the selected member and its enclosing workspace."""
+    pin = None
+    for path in (_workspace(root, manifest), manifest):
+        if path is None:
+            continue
+        for version in _paths(path, "toolchain").get("toolchain", []):
+            source = path.relative_to(root).as_posix()
+            if pin and pin[0] != version:
+                raise FibrinError(
+                    f"Blood toolchain mismatch: {pin[1]} pins {pin[0]}, {source} pins {version}"
+                )
+            pin = version, source
+    return pin
 
 
 def _members(root: Path, workspace: Path) -> set[Path]:
@@ -176,7 +196,7 @@ class Layout:
         if not selected:
             return cls()
         root = project.root
-        workspace = _workspace(project, selected)
+        workspace = _workspace(root, selected)
         base = workspace.parent if workspace else selected.parent
         members = _members(root, workspace) if workspace else {selected}
         if selected not in members:
@@ -235,12 +255,51 @@ class Layout:
                 if Path(lib_dir).is_absolute():
                     continue
                 for lib in options.get("libs", []):
-                    archive = contained(manifest.parent, Path(lib_dir) / f"lib{lib}.a")
-                    if archive.is_file():
-                        sources.add(archive)
+                    name = lib.removeprefix("optional=")
+                    for filename in (f"lib{name}.a", f"{name}.lib"):
+                        archive = contained(manifest.parent, Path(lib_dir) / filename)
+                        if archive.is_file():
+                            sources.add(archive)
         return cls(
             selected.parent.relative_to(root),
             primary,
             base.relative_to(root),
             tuple(sorted(sources)),
         )
+
+
+def windows_link(text: str, additions: dict[str, list[str]]) -> str:
+    """Add the bridge to a staged Ffi.windows link while retaining user inputs."""
+    matches = [m for m in _TOKENS.finditer(text) if not m[0].startswith("//")]
+    tokens = [m[0] for m in matches]
+
+    def after(pattern: list[str]) -> int | None:
+        for i in range(len(tokens) - len(pattern) + 1):
+            if tokens[i : i + len(pattern)] == pattern:
+                return i + len(pattern) - 1
+        return None
+
+    start = after(["Ffi", "{"])
+    if start is None:
+        raise FibrinError("Windows extension builds require an ffi: Ffi { ... } declaration")
+    window = after(["windows", ":", "Link", "{"])
+    missing = dict(additions)
+    if window is not None:
+        # Insert at the opening bracket so empty lists and trailing commas work.
+        for i in range(window + 1, len(tokens)):
+            if tokens[i] == "}":
+                break
+            if tokens[i] in missing and tokens[i + 1 : i + 3] == [":", "["]:
+                values = missing.pop(tokens[i])
+                pos = matches[i + 2].end()
+                payload = json.dumps(values)[1:-1]
+                if tokens[i + 3 : i + 4] != ["]"]:
+                    payload += ", "
+                text = text[:pos] + payload + text[pos:]
+                # Token offsets in the remainder of the original text moved.
+                return windows_link(text, missing) if missing else text
+    fields = ", ".join(f"{key}: {json.dumps(values)}" for key, values in missing.items())
+    if window is None:
+        fields = "windows: Link { " + fields + " }"
+    pos = matches[start if window is None else window].end()
+    return text[:pos] + "\n" + fields + "\n" + text[pos:]

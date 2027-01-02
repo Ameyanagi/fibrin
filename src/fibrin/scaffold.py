@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+import json
+import re
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 from packaging.utils import InvalidName, canonicalize_name
 
+from . import __version__
 from .errors import FibrinError
 from .paths import contained
+from .project import TOOLCHAIN
 from .signatures import identifier
 
-BUILD_SYSTEM = """[build-system]
-requires = ["fibrin @ git+https://github.com/Ameyanagi/fibrin.git@main"]
-build-backend = "fibrin.backend"
-"""
+
+def build_requirement() -> str:
+    """Keep a Git install pinned to its immutable revision, or use the release version."""
+    try:
+        origin = distribution("fibrin").read_text("direct_url.json")
+        revision = json.loads(origin or "{}").get("vcs_info", {}).get("commit_id")
+        if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40,64}", revision):
+            return f"fibrin @ git+https://github.com/Ameyanagi/fibrin.git@{revision}"
+    except (PackageNotFoundError, ValueError):
+        pass
+    return f"fibrin=={__version__}"
 
 
 def create(path: Path, *, name: str | None = None, mixed: bool = False, init: bool = False) -> Path:
@@ -30,16 +42,22 @@ def create(path: Path, *, name: str | None = None, mixed: bool = False, init: bo
     if package in ("py", "std", "fibrin_gen"):
         raise FibrinError(f"choose a name other than the reserved namespace {package!r}")
     module = f"{package}._native" if mixed else package
-    project = f"""{BUILD_SYSTEM}
+    project = f"""[build-system]
+requires = ["{build_requirement()}"]
+build-backend = "fibrin.backend"
+
 [project]
 name = "{name}"
 version = "0.1.0"
 description = "A native Python extension written in Blood"
 readme = "README.md"
 requires-python = ">=3.11"
+
+[tool.fibrin]
+toolchain = "{TOOLCHAIN}"
 """
     if mixed:
-        project += f'\n[tool.fibrin]\nmodule-name = "{module}"\n'
+        project += f'module-name = "{module}"\n'
     source = f"""namespace {package}
 
 /// Return the sum of two integers.
@@ -54,9 +72,11 @@ test "adding opposites" (seed: u64) {{
 
 This Python module is written in Blood and built with [Fibrin](https://github.com/Ameyanagi/fibrin).
 
-Run \x60fibrin verify\x60 to check the bindings and run the Blood and Python tests. Use \x60fibrin develop\x60
-inside a virtual environment after editing the Blood code. To build a release
-wheel and a source archive, run \x60fibrin build --release --sdist\x60.
+Run \x60fibrin verify --bindings\x60 to compare the Python wrapper with direct Blood
+calls and run the Blood and Python tests. In a virtual environment, run
+\x60fibrin develop --watch\x60 to rebuild on edits. Start a new Python process to
+import the updated extension. Build a release wheel and source archive with
+\x60fibrin build --release --sdist\x60.
 
 \x60\x60\x60python
 from {package} import add

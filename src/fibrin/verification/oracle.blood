@@ -1,0 +1,96 @@
+// A private reference library. No CPython imports or generated adapter calls.
+namespace fibrin_cases
+
+priv struct Captured { data: Vec<str> }
+
+// Keep the Blood case name independent of the Python platform's errno.
+priv fn io_tag(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound", .Denied => "Denied", .NotPermitted => "NotPermitted",
+        .Exists => "Exists", .NotDir => "NotDir", .IsDir => "IsDir", .Invalid => "Invalid",
+        .NotEmpty => "NotEmpty", .TimedOut => "TimedOut", .BrokenPipe => "BrokenPipe",
+        .WouldBlock => "WouldBlock", .UnexpectedEof => "UnexpectedEof", .Other { code } => "$code",
+    }
+}
+
+@export("fb_draw")
+pub fn draw(seed: u64, mut output: [u64]) {
+    let tape = std.tape.fresh(seed)
+    for i in 0..output.len { output[i] = tape.pick_any() }
+}
+
+// Each request supplies the decisions taken on earlier candidates. The cursor
+// has no process-global state and a crashed worker can always be restarted.
+@export("fb_shrink")
+pub fn shrink(start: [u64], decisions: [u8], mut output: [u64]) -> u64 {
+    let cursor = std.tape.ShrinkCursor.new(std.Tape.replaying_strict(start.to_vec()), 128)
+    for decision in decisions {
+        let .Some(t) = cursor.next_candidate() else { return 0 }
+        if decision == 1 { let _ = cursor.record_tape(move t) }
+        else { cursor.record_reject() }
+    }
+    let .Some(candidate) = cursor.next_candidate() else { return 0 }
+    let n = candidate.draws.len()
+    if n > output.len { return 0 }
+    for i in 0..n { output[i] = candidate.draws[i] }
+    n + 1
+}
+
+priv fn write_response(response: str, mut output: [u8]) -> u64 {
+    if response.len() <= output.len {
+        for i in 0..response.len() { output[i] = response.byte(i) }
+    }
+    response.len()
+}
+
+priv fn bits32(values: [f32]) -> str {
+    let out: Vec<u32> = []
+    for v in values { out.push(v.to_bits()) }
+    std.json.encode(out)
+}
+
+priv fn bits64(values: [f64]) -> str {
+    let out: Vec<u64> = []
+    for v in values { out.push(v.to_bits()) }
+    std.json.encode(out)
+}
+
+priv fn floats32(values: [u32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for v in values { out.push(std.f32.from_bits(v)) }
+    out
+}
+
+priv fn floats64(values: [u64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in values { out.push(std.f64.from_bits(v)) }
+    out
+}
+
+@derive(std.Json)
+priv struct ComplexBits { real: u64, imag: u64 }
+
+priv fn complex_bits(value: py.Complex) -> ComplexBits {
+    ComplexBits { real: value.real.to_bits(), imag: value.imag.to_bits() }
+}
+
+priv fn from_complex_bits(value: ComplexBits) -> py.Complex {
+    py.Complex { real: std.f64.from_bits(value.real), imag: std.f64.from_bits(value.imag) }
+}
+
+priv fn complex_vector(values: [ComplexBits]) -> Vec<py.Complex> {
+    let out: Vec<py.Complex> = []
+    for v in values { out.push(from_complex_bits(v)) }
+    out
+}
+
+priv fn complex_vector_bits(values: [py.Complex]) -> str {
+    let out: Vec<ComplexBits> = []
+    for v in values { out.push(complex_bits(v)) }
+    std.json.encode(out)
+}
+
+priv fn encoded_pair(first: str, second: str) -> str {
+    let pair: Vec<str> = [first.clone(), second.clone()]
+    std.json.encode(pair)
+}
