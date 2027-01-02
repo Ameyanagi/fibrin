@@ -134,6 +134,38 @@ def test_new_overload_and_optional_argument_are_compatible(stereo, hello):
     assert not api_diff.compare(hello, new)["ok"]
 
 
+def test_optional_keyword_cannot_narrow_previously_accepted_kwargs(tmp_path, capfd):
+    root = create(tmp_path / "options")
+    source = root / "src/lib.blood"
+    source.write_text(
+        '/// @py(signature="(**kwargs)")\npub fn configure(kwargs: py.Object) -> i64 { 0 }\n'
+    )
+    before = snapshot(root, capfd)
+    source.write_text(
+        '/// @py(signature="(timeout=0, **kwargs)")\n'
+        "pub fn configure(timeout: i64, kwargs: py.Object) -> i64 { timeout }\n"
+    )
+    after = snapshot(root, capfd)
+    report = api_diff.compare(before, after)
+    assert not report["ok"]
+    (change,) = report["changes"]
+    assert change["level"] == "breaking" and change["target"] == "configure.timeout"
+    assert "**kwargs" in change["message"] and "i64" in change["message"]
+
+    timeout, kwargs = after["functions"]["configure"][0]["parameters"]
+    timeout["kind"] = "positional-only"
+    assert api_diff.compare(before, after)["ok"]
+    timeout["kind"] = "keyword-only"
+    assert not api_diff.compare(before, after)["ok"]
+    for param in (kwargs, before["functions"]["configure"][0]["parameters"][0]):
+        param.update(type="int", native="Map<str, i32>")
+    assert api_diff.compare(before, after)["ok"]
+    timeout["native"] = "i32"
+    assert api_diff.compare(before, after)["ok"]
+    timeout["native"] = "i16"
+    assert not api_diff.compare(before, after)["ok"]
+
+
 def test_narrower_array_and_lost_identity_are_breaking(stereo):
     new = copy.deepcopy(stereo)
     funcs = new["functions"]

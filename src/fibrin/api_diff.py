@@ -191,6 +191,11 @@ def _integer_domain(native: str) -> tuple[int, int] | None:
     return (0, 2**bits - 1) if native[0] == "u" else (-(2 ** (bits - 1)), 2 ** (bits - 1) - 1)
 
 
+def _integer_widened(left: str, right: str) -> bool:
+    before, after = _integer_domain(left), _integer_domain(right)
+    return bool(before and after and after[0] <= before[0] and after[1] >= before[1])
+
+
 def _parameter(target: str, a: dict, b: dict) -> Iterator[Change]:
     if a["kind"] != b["kind"]:
         widened = b["kind"] == "positional-or-keyword" and a["kind"] in (
@@ -214,10 +219,8 @@ def _parameter(target: str, a: dict, b: dict) -> Iterator[Change]:
         yield from _buffer(target, a["buffer"], b["buffer"])
     elif a.get("type") != b.get("type") or a.get("native") != b.get("native"):
         left, right = str(a.get("native")), str(b.get("native"))
-        before, after = _integer_domain(left), _integer_domain(right)
-        widened = before and after and after[0] <= before[0] and after[1] >= before[1]
         yield Change(
-            "compatible" if widened else "breaking",
+            "compatible" if _integer_widened(left, right) else "breaking",
             target,
             f"argument type changed from {left} to {right}",
         )
@@ -266,13 +269,27 @@ def _signature(target: str, a: dict, b: dict) -> Iterator[Change]:
         if p["kind"] in ("positional-or-keyword", "var-positional") and index != i:
             yield Change("breaking", where, "changed positional argument order")
         yield from _parameter(where, p, other)
+    kwargs = next((p for p in a["parameters"] if p["kind"] == "var-keyword"), None)
     for name, (_, extra) in sorted(new.items()):
-        level = "breaking" if extra["required"] else "compatible"
-        yield Change(
-            level,
-            f"{target}.{name}",
-            "added required parameter" if extra["required"] else "added optional parameter",
-        )
+        where = f"{target}.{name}"
+        if extra["required"]:
+            yield Change("breaking", where, "added required parameter")
+            continue
+        if kwargs and extra["kind"] in ("positional-or-keyword", "keyword-only"):
+            # The old call already accepted this name. Compare the value type,
+            # not the Map used to collect the keywords on the Blood side.
+            left = str(kwargs.get("native", kwargs["type"]))
+            if mapping := re.fullmatch(r"Map<str,\s*(.+)>", left):
+                left = mapping[1]
+            right = str(extra.get("native", extra["type"]))
+            if right not in (left, "py.Object") and not _integer_widened(left, right):
+                yield Change(
+                    "breaking",
+                    where,
+                    f"added parameter narrows **{kwargs['name']} values from {left} to {right}",
+                )
+                continue
+        yield Change("compatible", where, "added optional parameter")
 
 
 def _selector(signature: dict) -> str | None:

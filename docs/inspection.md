@@ -68,6 +68,11 @@ to compare a project elsewhere, as in `fibrin api diff stereo-api.json examples/
 | `COVERAGE` | A new or previously checked export will be skipped by automatic verification. |
 | `REVIEW` | Check behavior that needs human judgment, including handwritten Python re-exports and stubs, dynamic attributes, runtime constants, GIL policy or changed reference settings. |
 
+Adding an optional parameter can break callers that already pass that
+keyword through `**kwargs`. For example, if `configure(timeout="slow")`
+used to accept any object, adding `timeout` as an `i64` parameter rejects
+that call. The diff reports the narrower type as a breaking change.
+
 The exit code is 1 for a breaking change or an invalid input. With
 `--fail-on-new-skips`, a coverage warning also fails the command.
 Some manual review notes always appear, even when you compare a file to
