@@ -98,7 +98,8 @@ fibrin verify --fail-on-new-skips api.json
 ```
 
 The first command checks compatibility and the static plan. The second
-checks the plan and runs the binding suite. It also fails if the selected
+checks the plan and runs the full binding suite. Omit `--binding` and
+`--replay` when using this guard. It also fails if the selected
 Python interpreter lacks NumPy for a required check. A previously
 acknowledged skip can stay in the baseline. A removed export is an API
 change and belongs in the first check. Update the baseline after reviewing

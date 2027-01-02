@@ -311,9 +311,10 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
     if opts.fail_on_new_skips:
-        if opts.replay:
+        if opts.replay or opts.bindings_named:
+            selection_flag = "--replay" if opts.replay else "--binding"
             raise FibrinError(
-                "use --fail-on-new-skips with the full verification plan, not --replay"
+                f"--fail-on-new-skips requires the full verification plan. Remove {selection_flag}"
             )
         opts.bindings = True
     if opts.trials is not None and (

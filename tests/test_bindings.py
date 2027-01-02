@@ -367,6 +367,10 @@ def test_missing_numpy_cannot_silently_weaken_requested_verification(tmp_path, c
     assert "keep (needs NumPy)" in capfd.readouterr().out
     assert main([*cmd, "--fail-on-new-skips", str(baseline)]) == 1
     assert "cannot verify keep: install NumPy" in capfd.readouterr().err
+    for selection in (["--binding", "count"], ["--replay", "token"]):
+        assert main([*cmd, "--fail-on-new-skips", str(baseline), *selection]) == 1
+        error = capfd.readouterr().err
+        assert "full verification plan" in error and selection[0] in error
     (root / "ref.py").write_text("def keep(x): return x.copy()\n")
     with (root / "pyproject.toml").open("a") as file:
         file.write('\n[tool.fibrin.verify.keep]\nreference = "ref.py:keep"\n')
