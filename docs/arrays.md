@@ -77,9 +77,54 @@ assert data.tolist() == [2, 4, 6]
 assert dot(data, data) == 56
 ```
 
-Each slice needs an aligned, C-contiguous, one-dimensional buffer with matching native byte order. Fixed-width integers, `f32`, `f64` and `py.Complex` (`complex128`) are supported. Use `py.Array<bool>` for booleans so Fibrin can normalize nonzero bytes to true. The remaining arguments and the result can be numeric scalars or booleans. A unit return, declared errors and `Result` work too. Functions must be synchronous and require no services. Conversion and Python exception handling take place outside the borrow.
+By default each slice needs an aligned, C-contiguous, one-dimensional buffer with matching native byte order. Fixed-width integers, `f32`, `f64` and `py.Complex` (`complex128`) are supported. Use `py.Array<bool>` for booleans so Fibrin can normalize nonzero bytes to true. The remaining arguments and the result can be numeric scalars or booleans. A unit return, declared errors and `Result` work too. Functions must be synchronous and require no services. Conversion and Python exception handling take place outside the borrow.
 
 **Keep the storage stable for the whole call.** Readers may share a buffer. A `mut` slice requires exclusive access. Fibrin rejects overlapping arguments when either is writable. It cannot prevent access through another thread, a separate view or a native library. Synchronize those accesses, including on free-threaded Python. Writes are immediate and a failure does not roll them back. Use `py.Array<T>` when you need an independent copy.
+
+## Multidimensional arrays without copies
+
+Choose `@py(borrow, nd)` for a contiguous array of any rank. Blood receives a flat slice over the original data. Put `py.Layout` immediately after a slice to read its dimensions and signed byte strides. Fibrin supplies the layout automatically and leaves it out of the Python signature. Only this small piece of metadata is copied.
+
+```rust
+/// @py(borrow, nogil)
+pub fn add_at(mut x: [f64], layout: py.Layout, row: i64, col: i64, value: f64) fails { py.Error } {
+    x[layout.index([row, col])?] += value
+}
+
+/// @py(borrow, nogil)
+pub fn read_matrix(x: py.View<f64>, i: i64, j: i64) -> f64 fails { py.Error } {
+    x.get([i, j])?
+}
+```
+
+```python
+x = np.arange(12.0).reshape(3, 4)
+add_at(x, 1, -1, 10.0)
+assert x[1, -1] == 17.0
+assert read_matrix(x.T[::-1], 0, 1) == 17.0
+```
+
+Use `py.View<T>` to read a transpose, a slice with gaps, a reversed axis, or broadcast data directly. Its methods include `ndim()`, `shape()`, `strides()` and checked `get(indices)?`. Negative indices count from the end. Strides for nontrivial axes must be multiples of the element size. All borrows require native byte order and alignment. Writable slices are always C-contiguous. Overlap checks cover the entire physical address range, including gaps. Two interleaved views may therefore be rejected if either is writable.
+
+## Reuse an output buffer
+
+Name a final mutable slice and the read-only input that supplies its shape. The kernel returns unit and may fail. The Python call returns the exact object passed as `out=`. Omitting `out` or passing `None` allocates a zero-filled NumPy array. Add NumPy as a runtime dependency for allocation. Providing your own output works with any compatible buffer.
+
+```rust
+/// @py(borrow, nd, nogil, out="dest", like="x")
+pub fn amplify_into(x: [f64], by: f64, mut dest: [f64]) {
+    for i in 0..x.len { dest[i] = x[i] * by }
+}
+```
+
+```python
+x = np.arange(12.0).reshape(3, 4)
+y = amplify_into(x, 2.0)
+assert amplify_into(x, 3.0, out=y) is y
+np.testing.assert_array_equal(y, 3 * x)
+```
+
+A supplied output must have the exact shape, the declared element type and writable C-contiguous storage disjoint from the inputs. If the kernel raises, any writes it already made remain visible. Keep the original storage valid during buffer hooks and on other threads. Never resize an exported array with `refcheck=False`.
 
 ## Working with existing storage
 

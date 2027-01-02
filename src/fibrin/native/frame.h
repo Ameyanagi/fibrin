@@ -63,7 +63,15 @@ typedef struct {
     void *data;
     size_t count, bytes;
     bool writable;
+    Py_buffer *view;
+    const char *where;
 } FbSpan;
+
+typedef struct {
+    uint64_t shape[PyBUF_MAX_NDIM], origin, itemsize;
+    int64_t strides[PyBUF_MAX_NDIM];
+    size_t rank;
+} FbLayout;
 typedef union {
     int64_t i;
     uint64_t u;
@@ -162,8 +170,10 @@ Py_buffer *fb_view(FbRef ref, bool writable);
 FbRef fb_arg(uint64_t i);
 bool fb_provided(uint64_t i);
 FbRef fb_buffer(FbRef ref, bool writable);
-int fb_lend(FbSpan *spans, size_t index, size_t arg, const char *dtype, size_t alignment,
-            bool write);
+int fb_request(FbSpan *span, FbRef obj, bool write, const char *where);
+FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const char *where);
+int fb_lend(FbSpan *spans, size_t index, const char *dtype, size_t alignment, bool nd, bool strided,
+            FbLayout *layout);
 int fb_number(size_t arg, const char *dtype, FbNumber *out);
 void fb_return_loans(void);
 void fb_detach(void);

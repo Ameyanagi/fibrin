@@ -1,0 +1,39 @@
+namespace fibrin_arrays
+
+/// Scale a contiguous tensor of any rank in place.
+/// @py(borrow, nd, nogil)
+pub fn amplify(mut x: [f64], by: f64) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// @py(borrow, nogil)
+pub fn add_at(mut x: [f64], layout: py.Layout, row: i64, col: i64, value: f64) fails { py.Error } {
+    x[layout.index([row, col])?] += value
+}
+
+/// @py(borrow, nogil)
+pub fn matrix_info(x: py.View<f64>, axis: u64) -> i64 {
+    if axis >= x.ndim() { return -1 }
+    x.shape()[axis].to_i64() * 1000 + x.strides()[axis]
+}
+
+/// @py(borrow, nogil)
+pub fn read_matrix(x: py.View<f64>, i: i64, j: i64) -> f64 fails { py.Error } {
+    x.get([i, j])?
+}
+
+/// @py(borrow, nd, nogil, out="dest", like="x")
+pub fn amplify_into(x: [f64], by: f64, mut dest: [f64]) {
+    for i in 0..x.len { dest[i] = x[i] * by }
+}
+
+/// @py(borrow, out="target", like="x")
+pub fn materialize(x: py.View<f64>, mut target: [f64], layout: py.Layout) fails { py.Error } {
+    if x.ndim() != 2 { fail py.value_error("expected a matrix") }
+    for i in 0..x.shape()[0] {
+        for j in 0..x.shape()[1] {
+            let indices = [i.to_i64(), j.to_i64()]
+            target[layout.index(indices)?] = x.get(indices)?
+        }
+    }
+}

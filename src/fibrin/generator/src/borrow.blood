@@ -28,9 +28,23 @@ fn emit_borrowed_adapter(m: Module, f: Function, index: u64, mut out: str) {
         let p = f.args[i]
         let prefix = if p.mode == "mut" { "mut " } else { "" }
         let ty = if p.view.is_empty() { m.types[p.ty].blood.clone() } else { "[${p.view}]" }
-        append_arg(mut params, "${prefix}a$i: $ty")
+        let as_view = p.layout == "view"
+        let formal = if as_view { "py.View<${p.view}>" } else { ty.clone() }
+        append_arg(mut params, "${prefix}a$i: $formal")
         append_arg(mut pass, "${prefix}a$i")
-        if ty == "py.Complex" {
+        if as_view || p.layout == "layout" {
+            let raw = if as_view { "data$i" } else { "a$i" }
+            append_arg(mut inputs, "${prefix}$raw: $ty, shape$i: [u64], strides$i: [i64], itemsize$i: u64, origin$i: u64")
+            defaults.push("    let layout$i = py.Layout { shape: shape$i.to_vec(), strides: strides$i.to_vec(), itemsize: itemsize$i, origin: origin$i }\n")
+            if as_view {
+                defaults.push("    let a$i = py.View.new<${p.view}>(data$i, move layout$i)\n")
+            } else {
+                append_arg(mut params, "layout$i: py.Layout")
+                append_arg(mut pass, "layout$i")
+            }
+        } else if !p.view.is_empty() {
+            append_arg(mut inputs, "${prefix}a$i: $ty")
+        } else if ty == "py.Complex" {
             // Keep struct-by-value conventions out of the generated C ABI.
             let value = "py.Complex { real: real$i, imag: imag$i }"
             if !p.fallback.is_empty() {
@@ -106,14 +120,31 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
     // __float__ and __index__ may run arbitrary Python. Finish every scalar
     // conversion before requesting any exports, regardless of argument order.
     let loans = ""
+    let checks = ""
+    let like = 0u64
     let j = 0u64
     for i in 0..f.args.len() {
         let p = f.args[i]
         if !p.view.is_empty() {
             let dtype = format_code(p.view)
             let write = p.mode == "mut"
-            loans.push("    if (fb_lend(views, $j, $i, \"$dtype\", _Alignof(${c_scalar(p.view)}), $write) < 0) return 0;\n")
+            let where_name = c_string("${f.name}(${p.name})")
+            if f.output_like == i.to_i64() { like = j }
+            if f.output_like >= 0 && i + 1 == f.args.len() {
+                loans.push("    FbRef output = fb_output(&views[$j], $i, &views[$like], \"$dtype\", $where_name);\n    if (!output) return 0;\n")
+            } else {
+                loans.push("    if (fb_request(&views[$j], fb_arg($i), $write, $where_name) < 0) return 0;\n")
+            }
             append_arg(mut args, "views[$j].data, views[$j].count")
+            let layout = "NULL"
+            if p.layout == "layout" || p.layout == "view" {
+                checks.push("    FbLayout layout$j;\n")
+                layout = "&layout$j"
+                append_arg(mut args, "layout$j.shape, layout$j.rank, layout$j.strides, layout$j.rank, layout$j.itemsize, layout$j.origin")
+            }
+            let strided = p.layout == "view"
+            let nd = !p.layout.is_empty()
+            checks.push("    if (fb_lend(views, $j, \"$dtype\", _Alignof(${c_scalar(p.view)}), $nd, $strided, $layout) < 0) return 0;\n")
             j += 1
         } else {
             let ty = m.types[p.ty].blood
@@ -131,6 +162,7 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
         }
     }
     out.push(loans)
+    out.push(checks)
     let pair = ret == "py.Complex"
     if pair {
         out.push("    FbComplex result = {0};\n")
@@ -149,5 +181,6 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
     if fallible {
         out.push("    if (error) { fb_return_loans(); return fb_kernel_raise(error); }\n")
     }
-    out.push("    return fb_keep(${box_scalar(ret)});\n}\n")
+    if f.output_like >= 0 { out.push("    return output;\n}\n") }
+    else { out.push("    return fb_keep(${box_scalar(ret)});\n}\n") }
 }

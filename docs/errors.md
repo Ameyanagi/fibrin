@@ -2,6 +2,8 @@
 
 Python callers use ordinary `try` and `except`. A Blood function can report a problem with `fails { E }` or return `Result<T, E>`. Both forms raise a Python exception on failure and return the value directly on success.
 
+Inspect a function with `help(module.function)` to see declared exception classes and public attributes. The same information is present in the generated Python stub for editor hovers. An explicit `@py(error="...")` override suppresses the original fields. Exceptions from callbacks and runtime traps can also propagate.
+
 ## Enable rich errors
 
 Add this setting to the extension's `pyproject.toml` and rebuild the wheel.

@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from .descriptions import describe
 from .diagnostics import SourceMap
 from .errors import FibrinError
 from .manifest import Layout, NativeLink
@@ -309,6 +310,7 @@ class Build:
             return self._generated
         self.stage()
         spec = self.interface()
+        describe(spec)
         schema = self.work / "interface.json"
         schema.write_text(json.dumps(asdict(spec), ensure_ascii=False), encoding="utf-8")
         run(

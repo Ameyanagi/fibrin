@@ -205,9 +205,11 @@ def test_typed_stubs(arrays, np, tmp_path):
 import numpy as np
 from numpy.typing import NDArray
 from typing import assert_type
-from fibrin_arrays import echo_i64, scaled, make
+from fibrin_arrays import echo_i64, scaled, make, amplify_into
 x = np.arange(12, dtype=np.float64)
 assert_type(scaled(x, 2), NDArray[np.float64])
+assert_type(amplify_into(x, 2), NDArray[np.float64])
+assert_type(amplify_into(x, 2, out=memoryview(bytearray(96)).cast("d")), memoryview[float])
 assert_type(echo_i64(np.arange(12, dtype=np.int64)), NDArray[np.int64])
 assert_type(make((2, 3), range(6)), NDArray[np.float64])
 """,

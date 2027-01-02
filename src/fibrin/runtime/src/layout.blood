@@ -1,0 +1,47 @@
+namespace py
+
+/// Dimensions and signed byte strides for one buffer export. The metadata
+/// belongs to Blood. The numeric storage stays with the Python caller.
+pub struct Layout {
+    shape: Vec<u64>
+    strides: Vec<i64>
+    itemsize: u64
+    origin: u64 = 0
+}
+
+pub fn Layout.ndim(a: Layout) -> u64 { a.shape.len() }
+
+/// The generated adapter validates each axis and the full physical span.
+/// Index from the end of an axis with a negative coordinate.
+pub fn Layout.index(a: Layout, indices: [i64]) -> u64 fails { Error } {
+    if indices.len != a.shape.len() || a.shape.len() != a.strides.len() {
+        fail index_error("expected one index per array dimension")
+    }
+    if a.itemsize == 0 { fail value_error("zero-sized array element") }
+    let pos = a.origin.to_i64()
+    for i in 0..indices.len {
+        let size = a.shape[i].to_i64()
+        let index = if indices[i] < 0 { size + indices[i] } else { indices[i] }
+        if index < 0 || index >= size { fail index_error("array index out of range") }
+        if index != 0 { pos += index * (a.strides[i] / a.itemsize.to_i64()) }
+    }
+    if pos < 0 { fail index_error("array index out of range") }
+    pos.to_u64()
+}
+
+/// An immutable, possibly strided borrow. Keep the physical backing span
+/// private so the gaps of sliced inputs cannot be accessed as elements.
+pub struct View<T> {
+    priv data: view [T]
+    priv layout: Layout
+}
+
+pub fn View.new<T>(data: [T], move layout: Layout) -> View<T> { View<T> { data, layout } }
+pub fn View.ndim<T>(a: View<T>) -> u64 { a.layout.ndim() }
+pub fn View.shape<T>(a: View<T>) -> [u64] { a.layout.shape.view_of() }
+pub fn View.strides<T>(a: View<T>) -> [i64] { a.layout.strides.view_of() }
+pub fn View.get<T: std.Clone>(a: View<T>, indices: [i64]) -> T fails { Error } {
+    let index = a.layout.index(indices)?
+    if index >= a.data.len { fail index_error("array index out of range") }
+    a.data[index].clone()
+}

@@ -30,6 +30,7 @@ fn call_expression(m: Module, f: Function) -> str {
         } else if p.mode == "move" {
             append_arg(mut args, "move a$i")
         } else { append_arg(mut args, "a$i") }
+        if p.layout == "layout" { append_arg(mut args, "layout$i") }
     }
     if f.kind == "record" {
         let cls = m.classes[f.owner.to_u64()]

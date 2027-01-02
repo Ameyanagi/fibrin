@@ -80,7 +80,7 @@ priv fn param_hint(m: Module, p: Param, s: StubNames) -> str {
 
 // CPython hides the bound argument in inspect.signature. The same argument
 // remains explicit in a .pyi method. In either output '/' and '*' are tokens.
-priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames {}) -> str {
+priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames {}, supplied: bool = false) -> str {
     let out = ""
     let implicit = if typed {
         if f.ctor() || f.instance_method() { "self" }
@@ -114,10 +114,13 @@ priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames
         let value = "$prefix${p.name}"
         if typed {
             let eq = f.kind == "method" && (f.name == "__eq__" || f.name == "__ne__")
-            if eq { value.push(": ${s.ref("object")}") }
+            if f.output_like >= 0 && p.name == "out" {
+                let output = if supplied { s.ref("_Output") } else { "None" }
+                value.push(": $output")
+            } else if eq { value.push(": ${s.ref("object")}") }
             else { value.push(": ${param_hint(m, p, s)}") }
         }
-        if !p.display.is_empty() {
+        if !p.display.is_empty() && !(supplied && p.name == "out") {
             if typed { value.push(" = ") } else { value.push("=") }
             value.push(p.display)
         }
@@ -130,6 +133,10 @@ priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames
 fn method_doc(m: Module, f: Function) -> str {
     let name = if f.ctor() { m.classes[f.owner.to_u64()].name.clone() } else { f.name.clone() }
     let doc = if f.ctor() { m.classes[f.owner.to_u64()].doc.clone() } else { f.doc.clone() }
+    if f.kind == "constructor" && !f.doc.is_empty() && f.doc != doc {
+        if !doc.is_empty() { doc.push("\n\n") }
+        doc.push(f.doc)
+    }
     c_string("$name(${parameters(m, f, false)})\n--\n\n$doc")
 }
 
@@ -139,6 +146,22 @@ priv fn stub_fn(m: Module, f: Function, s: StubNames, mut out: str) {
     if f.kind == "init" { return }
     if f.kind == "const" {
         out.push("$pad${f.name}: ${s.ref("Final")}[$hint]\n")
+        return
+    }
+    if f.output_like >= 0 {
+        let dest = f.args[f.args.len() - 1]
+        let element = if dest.view == "py.Complex" { "complex128" }
+            else if dest.view.starts_with("i") { "int${dest.view[1..]}" }
+            else if dest.view.starts_with("u") { "uint${dest.view[1..]}" }
+            else { "float${dest.view[1..]}" }
+        for supplied in [false, true] {
+            let signature = parameters(m, f, true, s, supplied)
+            let result = if supplied { s.ref("_Output") }
+                else { "${s.ref("_npt")}.NDArray[${s.ref("_np")}.$element]" }
+            out.push("$pad@${s.ref("overload")}\n")
+            if f.kind == "static" { out.push("$pad@${s.ref("staticmethod")}\n") }
+            out.push("${pad}def ${f.name}($signature) -> $result:\n$pad    ${std.json.encode(f.doc)}\n$pad    ...\n")
+        }
         return
     }
     if f.kind == "static" { out.push("$pad@${s.ref("staticmethod")}\n") }
@@ -216,7 +239,11 @@ priv fn stub_class(m: Module, tag: u64, s: StubNames, mut out: str) {
     out.push("\n")
 }
 
-priv fn stub_details(details: Vec<ErrorDetail>, indent: str, s: StubNames, mut out: str) {
+priv fn stub_details(doc: str, details: Vec<ErrorDetail>, indent: str, s: StubNames, mut out: str) {
+    if !doc.is_empty() {
+        out.push("\n$indent${std.json.encode(doc)}")
+        if details.is_empty() { out.push("\n"); return }
+    }
     if details.is_empty() { out.push(" ...\n"); return }
     let args = ""
     for d in details { append_arg(mut args, "\"${d.name}\"") }
@@ -245,7 +272,11 @@ fn stub(m: Module) -> str {
     let arrays = false
     let buffers = false
     let collections = false
-    for f in m.functions { if f.borrow { buffers = true } }
+    let outputs = false
+    for f in m.functions {
+        if f.borrow { buffers = true }
+        if f.output_like >= 0 { outputs = true; arrays = true }
+    }
     for t in m.types {
         if t.kind.starts_with("std.time.") { calendar = true }
         if t.kind == "std.Uuid" { uuid = true }
@@ -267,16 +298,22 @@ fn stub(m: Module) -> str {
             out.push("    ${s.ref("_Buffer")} = ${s.ref("_BufferProtocol")} | ${s.ref("_npt")}.NDArray[${s.ref("Any")}]\n")
         } else { out.push("else:\n    from typing_extensions import Buffer as ${s.ref("_Buffer")}\n") }
     }
+    if outputs {
+        out.push("from typing import ${s.binding("TypeVar")}, ${s.binding("overload")}\n")
+        let var = s.ref("_Output")
+        out.push("$var = ${s.ref("TypeVar")}(\"$var\", bound=${s.ref("_Buffer")})\n")
+    }
     out.push("\n__version__: ${s.ref("Final")}[${s.ref("str")}]\n\n")
     for e in m.exceptions {
         out.push("class ${e.name}(${s.ref(e.base)}):")
         if m.rich_errors && !e.variants.is_empty() {
             out.push("\n")
+            if !e.doc.is_empty() { out.push("    ${std.json.encode(e.doc)}\n") }
             for v in e.variants {
                 out.push("    class ${v.alias}(${e.name}):")
-                stub_details(v.details, "        ", s, mut out)
+                stub_details(v.doc, v.details, "        ", s, mut out)
             }
-        } else { stub_details(e.details, "    ", s, mut out) }
+        } else { stub_details(e.doc, e.details, "    ", s, mut out) }
         out.push("\n")
     }
     for i in 0..m.classes.len() {
