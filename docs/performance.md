@@ -29,6 +29,24 @@ The [runner](../benchmarks/run.py) builds optimized wheels, unpacks them in a te
 
 The `fails_success`, `result_success` and `kernel_success` cases measure successful calls with a declared failure, a returned `Result` and a borrowed slice. Their `_raise` counterparts include constructing and catching an `InputError`. The benchmark enables [rich errors](errors.md#enable-rich-errors) with one signed integer detail. Build a second wheel with `rich-errors = false` in the benchmark project to measure the same calls with message-only exceptions.
 
+### Measure dispatch and receiver snapshots
+
+The `--arrays` run compares `direct_f4_*` and `dispatch_f4_*` on the same
+contiguous float32 blocks. The `f8` cases use float64. Both paths call the
+same Blood loops. The suffix counts elements, so 960 means 480 stereo
+frames. `numpy_f4_*` measures NumPy's in-place multiply. `convert_f4_*`
+includes conversion into a reusable float64 block, the double-precision
+kernel and copying the result back. Compare these measurements before
+choosing a kernel for a workload.
+
+The `snapshot_*` cases read one value and advance a cursor in an object
+that also owns a vector. `split_*` performs the same operation with a
+small mutable cursor and a separate immutable `Series`. Increasing the
+vector from 960 to 1,000,000 elements exposes the cost of cloning it on
+every update. Keeping large read-only state separate avoids the clone
+while retaining the [failure semantics](classes.md#snapshots-and-failures).
+For real signal processing, also consider doing a whole block per call.
+
 To compare two versions, build this same benchmark with each version and pass the corresponding wheel to the runner. The second command accepts an existing wheel even when the current checkout has changed.
 
 ```sh

@@ -82,9 +82,39 @@ def timings(arrays):
             results[f"{name}_raise"] = measure(
                 "try: fn(bad)\nexcept error: pass", fn=fn, bad=bad, error=m.InputError
             )
+    if hasattr(m, "Clip"):
+        for size in (960, 96_000, MILLION):
+            combined = m.Clip(size)
+            cursor = m.Cursor(0)
+            samples = m.Series(size)
+            assert combined.read_next() == cursor.read_next(samples) == 42
+            assert combined.cursor == cursor.position == 1
+            results[f"snapshot_{size}"] = measure("c.read_next()", c=combined)
+            results[f"split_{size}"] = measure("c.read_next(s)", c=cursor, s=samples)
     if arrays:
         import fibrin_arrays as a
         import numpy as np
+
+        if hasattr(m, "gain"):
+            for dtype, direct in [("f4", m.gain32), ("f8", m.gain64)]:
+                for size in (16, 960, MILLION):
+                    block = np.ones((size // 2, 2), dtype=dtype)
+                    m.gain(block, -1.0)
+                    assert np.all(block == -1.0)
+                    direct(block, -1.0)
+                    assert np.all(block == 1.0)
+                    for label, fn in [("direct", direct), ("dispatch", m.gain)]:
+                        results[f"{label}_{dtype}_{size}"] = measure("fn(x, -1.0)", fn=fn, x=block)
+                    if dtype == "f4":
+                        results[f"numpy_f4_{size}"] = measure(
+                            "mul(x, -1.0, out=x)", mul=np.multiply, x=block
+                        )
+                        results[f"convert_f4_{size}"] = measure(
+                            "y[:] = x; fn(y, -1.0); x[:] = y",
+                            x=block,
+                            y=np.empty_like(block, dtype="f8"),
+                            fn=m.gain64,
+                        )
 
         x = np.ones(MILLION, dtype=np.float64)
         assert np.all(a.scaled(x, 2.0) == 2.0) and x[0] == 1.0
