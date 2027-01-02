@@ -22,7 +22,7 @@ from .manifest import Layout, NativeLink
 from .model import Interface, Module
 from .project import TOOLCHAIN, Project, cache_dir
 from .signatures import parse_signature
-from .toolchain import ROOT, Target, blood_env, blood_executable, link, run
+from .toolchain import ROOT, Target, blood_env, blood_executable, blood_version, link, run
 
 RUNTIME = ROOT / "runtime"
 GENERATOR = ROOT / "generator"
@@ -49,7 +49,7 @@ def generator(verbose: bool = False) -> Path:
     compiler = blood_executable()
     env = blood_env(TOOLCHAIN, offline=True)
     key = hashlib.sha256()
-    key.update(run([compiler, "--version"], cwd=GENERATOR, env=env).encode())
+    key.update(blood_version(compiler, TOOLCHAIN, GENERATOR, env).encode())
     for name in ("BLOOD_CPU", "BLOOD_TOOLCHAIN"):
         key.update(env[name].encode())
     for path in sorted(GENERATOR.rglob("*.blood")):
@@ -82,7 +82,7 @@ def generator(verbose: bool = False) -> Path:
 class Artifact:
     extension: Path
     stubs: Path
-    spec: Module
+    spec: Module | None  # A development cache hit needs no reflection.
     tag: str
 
 
@@ -114,14 +114,24 @@ class Build:
     def source(self) -> Path:
         return self.package / self.layout.source
 
+    @property
+    def store(self) -> Path:
+        return self.work / "store"
+
+    @cached_property
+    def compiler_version(self) -> str:
+        p = self.project
+        return blood_version(blood_executable(), p.toolchain, p.root, blood_env(p.toolchain, True))
+
     def blood(
         self, *args: str, quiet: bool = False, allowed_exit_codes: tuple[int, ...] = ()
     ) -> str:
         project = self.project
+        _ = self.compiler_version
         env = blood_env(project.toolchain, self.offline or not project.manifest)
         try:
             return run(
-                [blood_executable(), "--db", str(self.work / "store"), *args],
+                [blood_executable(), "--db", str(self.store), *args],
                 cwd=self.package,
                 env=env,
                 verbose=self.verbose,
@@ -393,6 +403,9 @@ class Build:
             for member in links:
                 member.manifest.write_text(member.original, encoding="utf-8")
 
+    def bridge(self, target: Target, flags: list[str]) -> Path | None:
+        return None
+
     def compile(self, target: Target) -> Artifact:
         p = self.project
         p.check_interpreter(target)
@@ -405,7 +418,15 @@ class Build:
             self._compiled = True
         native = self.work / (p.leaf + target.suffix(p.abi3))
         flags.extend(self.link_args)
-        link(self.work, target, native, flags, release=self.release, verbose=self.verbose)
+        link(
+            self.work,
+            target,
+            native,
+            flags,
+            release=self.release,
+            verbose=self.verbose,
+            bridge=self.bridge(target, flags),
+        )
         return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
 
 
@@ -417,7 +438,14 @@ def build_dir(
     release: bool = True,
     strip: bool = False,
     offline: bool = False,
+    incremental: bool = False,
 ) -> Iterator[Build]:
+    if incremental and not release and os.environ.get("FIBRIN_KEEP_BUILD") != "1":
+        from .development import development_dir
+
+        with development_dir(project, verbose, strip, offline) as build:
+            yield build
+        return
     work = Path(tempfile.mkdtemp(dir=cache_dir(), prefix="work-"))
     try:
         yield Build(project, work, verbose, release, strip, offline)

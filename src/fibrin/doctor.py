@@ -19,7 +19,7 @@ from .portability import linux_policy
 from .project import TOOLCHAIN, Project, cache_dir
 from .scaffold import build_requirement
 from .testing import import_wheel, pytest_evidence, python_tests
-from .toolchain import Target, blood_env, blood_executable, cc_command, run
+from .toolchain import Target, blood_env, blood_executable, blood_version, cc_command, run
 
 
 def _local_project(path: Path | None) -> Project | None:
@@ -57,11 +57,7 @@ def doctor(target: Target, path: Path | None, *, machine: bool, probe: bool) -> 
                     warnings.append(f"Install pytest in {target.executable} before running verify")
     target.headers()
     compiler = blood_executable()
-    blood = run(
-        [compiler, "--version"], cwd=p.root if p else None, env=blood_env(pin, offline=True)
-    ).strip()
-    if not re.search(r"\bblood " + re.escape(pin) + r"\b", blood):
-        raise FibrinError(f"expected Blood {pin}, found {blood}. Install the selected toolchain")
+    blood = blood_version(compiler, pin, p.root if p else Path.cwd(), blood_env(pin, offline=True))
     cc = cc_command()
     clang = run([*cc, "--version"]).splitlines()[0]
     policy = p.compatibility if p else "native"

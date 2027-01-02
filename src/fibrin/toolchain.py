@@ -125,6 +125,16 @@ def blood_env(version: str, offline: bool = False) -> dict[str, str]:
     return env
 
 
+def blood_version(compiler: str, version: str, cwd: Path, env: dict[str, str]) -> str:
+    """A direct binary or a local toolchain can bypass Blood's version selector."""
+    value = run([compiler, "--version"], cwd=cwd, env=env).strip()
+    if not re.search(r"\bblood " + re.escape(version) + r"(?=\s|$)", value):
+        raise FibrinError(
+            f"expected Blood {version}, found {value}. Install the selected toolchain"
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class Target:
     executable: str
@@ -239,17 +249,8 @@ class Target:
         return flags
 
 
-def link(
-    work: Path,
-    target: Target,
-    output: Path,
-    flags: list[str],
-    *,
-    release: bool,
-    verbose: bool,
-    embed: bool = False,
-) -> None:
-    command = [
+def _compile_args(release: bool, embed: bool = False) -> list[str]:
+    return [
         *cc_command(),
         "-std=c11",
         "-Wall",
@@ -264,6 +265,33 @@ def link(
         *shlex.split(os.environ.get("CFLAGS", "")),
         *(["-DFIBRIN_EMBED=1"] if embed else []),
         str(NATIVE / "fibrin.c"),
+    ]
+
+
+def compile_bridge(work: Path, output: Path, flags: list[str], verbose: bool) -> None:
+    """Compile a development adapter separately when we can reuse it across edits."""
+    defines = [f for f in flags if f.startswith(("-I", "-D", "-mmacosx-version-min="))]
+    run([*_compile_args(False), *defines, "-c", "-o", str(output)], cwd=work, verbose=verbose)
+
+
+def link(
+    work: Path,
+    target: Target,
+    output: Path,
+    flags: list[str],
+    *,
+    release: bool,
+    verbose: bool,
+    embed: bool = False,
+    bridge: Path | None = None,
+) -> None:
+    if bridge:
+        frontend = [*cc_command(), str(bridge)]
+        flags = [f for f in flags if not f.startswith(("-I", "-D"))]
+    else:
+        frontend = _compile_args(release, embed)
+    command = [
+        *frontend,
         "fibrin.a",
         *flags,
         *shlex.split(os.environ.get("LDFLAGS", "")),

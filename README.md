@@ -184,7 +184,8 @@ The [program](examples/embed.blood) imports Python modules and calls functions f
 | `fibrin test` | Run pytest or unittest against a freshly built wheel |
 | `fibrin verify` | Check the bindings, run Blood tests and properties, then test the wheel |
 | `fibrin verify --bindings` | Also compare generated Python calls with direct Blood calls |
-| `fibrin develop` | Install into a virtual environment. Rerun after Blood changes |
+| `fibrin develop` | Install into a virtual environment. Add `--watch` to rebuild after edits |
+| `fibrin clean` | Clear this project's development build cache |
 | `fibrin build -r --sdist` | Build an optimized wheel and source archive |
 | `fibrin sdist` | Create only the source distribution |
 | `fibrin publish --dry-run` | Build release artifacts locally and run Twine checks when available |

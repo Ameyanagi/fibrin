@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -43,6 +44,8 @@ def parser() -> argparse.ArgumentParser:
     )
     root.add_argument("-V", "--version", action="version", version=f"fibrin {__version__}")
     commands = root.add_subparsers(dest="cmd", title="commands", required=True)
+    clean = commands.add_parser("clean", help="clear this project's development build cache")
+    clean.add_argument("path", type=Path, nargs="?", default=Path.cwd())
     for cmd, help_ in (("new", "create a project"), ("init", "initialize an existing directory")):
         p = commands.add_parser(cmd, help=help_)
         if cmd == "init":
@@ -106,7 +109,10 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument("-o", "--out", type=Path, help="output directory (default: dist)")
         if cmd == "build":
             p.add_argument("--sdist", action="store_true", help="also build the source archive")
+        if cmd in ("build", "check", "stubgen", "test", "develop"):
+            p.add_argument("--no-cache", action="store_true", help="use a fresh development build")
         if cmd == "develop":
+            p.add_argument("--watch", action="store_true", help="rebuild after source changes")
             p.add_argument("--no-deps", action="store_true", help="do not install dependencies")
         if cmd in ("test", "verify"):
             p.add_argument("--runner", choices=("auto", "pytest", "unittest"), default="auto")
@@ -203,6 +209,39 @@ def _install(target: Target, project: Project, archive: Path, no_deps: bool) -> 
     return subprocess.call([*cmd, str(archive)])
 
 
+def _develop(target: Target, opts: argparse.Namespace, options: dict[str, bool]) -> int:
+    from .development import watch
+
+    if not target.venv:
+        raise FibrinError("activate a virtual environment or use -i /path/to/venv/bin/python")
+    installed: bytes | None = None
+
+    def rebuild(project: Project) -> int:
+        nonlocal installed
+        if opts.abi3 is not None:
+            project = replace(project, abi3=opts.abi3)
+        # An editable wheel contains just metadata and the shadow directory's
+        # .pth file. Its RECORD changes precisely when it needs reinstalling.
+        record: bytes | None = None
+
+        def install(path: Path) -> None:
+            nonlocal record
+            with zipfile.ZipFile(path) as z:
+                record = z.read(project.dist_info + "/RECORD")
+            if record != installed and _install(target, project, path, opts.no_deps):
+                raise FibrinError(f"could not install {project.metadata.name}")
+
+        with build_dir(project, **options) as build:
+            wheel_from_build(build, target, build.work / "dist", editable=True, install=install)
+        installed = record
+        return 0
+
+    if opts.watch:
+        watch(opts.path, rebuild)
+        return 0
+    return rebuild(Project.load(opts.path))
+
+
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
@@ -292,6 +331,13 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         project = Project.load(opts.path)
         print(sdist(project, opts.out or project.root / "dist"))
         return 0
+    if cmd == "clean":
+        from .development import clean
+
+        project = Project.load(opts.path)
+        clean(project)
+        print(f"Cleared the development build cache for {project.root}")
+        return 0
     target = _target(opts)
     if cmd == "doctor":
         return doctor(target, opts.path, machine=opts.json, probe=opts.probe)
@@ -301,6 +347,7 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
         release=opts.release or cmd == "publish",
         strip=getattr(opts, "strip", False),
         offline=opts.offline,
+        incremental=not getattr(opts, "no_cache", True),
     )
     if cmd in ("embed", "run"):
         standalone = not opts.script.is_dir() and opts.script.name != "pyproject.toml"
@@ -322,6 +369,8 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
             print(path)
             return 0
 
+    if cmd == "develop":
+        return _develop(target, opts, build_opts)
     project = Project.load(opts.path)
     if opts.abi3 is not None:
         project = replace(project, abi3=opts.abi3)
@@ -342,14 +391,10 @@ def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
                     shutil.copyfile(stubs, temp)
                 print(path)
         return 0
-    if cmd in ("develop", "test"):
-        if cmd == "develop" and not target.venv:
-            raise FibrinError("activate a virtual environment or use -i /path/to/venv/bin/python")
+    if cmd == "test":
         with tempfile.TemporaryDirectory(dir=cache_dir(), prefix="dev-") as tmp:
-            path = wheel(project, target, Path(tmp), editable=cmd == "develop", **build_opts)
-            if cmd == "test":
-                return test_wheel(project, target, path, opts.runner, extra)
-            return _install(target, project, path, opts.no_deps)
+            path = wheel(project, target, Path(tmp), **build_opts)
+            return test_wheel(project, target, path, opts.runner, extra)
     if opts.compatibility is not None:
         project = replace(project, compatibility=opts.compatibility)
     elif cmd == "publish" and project.compatibility == "native":

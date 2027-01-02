@@ -13,7 +13,7 @@ fibrin build --release --sdist
 
 The project contains `src/lib.blood` and `pyproject.toml`. Add public functions to the generated namespace. Use `fibrin check` to check your Blood code and the bindings, `fibrin stubgen -o typings` to inspect the generated Python interface, and `fibrin develop` to install an editable build in a virtual environment. Rebuild after changing Blood code.
 
-The build backend is `fibrin.backend`. The generated `[build-system]` table installs Fibrin from GitHub for isolated builds. You can pin the Git dependency to a commit. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
+The build backend is `fibrin.backend`. The generated `[build-system]` table pins the Fibrin version or the exact Git commit used to create the project. With Fibrin already installed, `python -m pip install --no-build-isolation -e .` uses the local version.
 
 `fibrin new` leaves the license of your project up to you. Set `project.license` and `project.license-files` in your own `pyproject.toml` when you choose one. The Fibrin runtime embedded in an extension is available under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE).
 
@@ -37,6 +37,16 @@ tally-tools/
 ```
 
 Fibrin includes files under `python/`. An existing `python/tally_tools/_native.pyi` or `python/tally_tools/py.typed` takes precedence over a generated file. Python changes to existing files are visible immediately after `develop`. Run `develop` again after adding files or rebuilding native code. The editable wheel points into `.fibrin/editable/` in the source tree. Distribute an ordinary wheel to other machines.
+
+## Rebuild after edits
+
+Run `fibrin develop --watch` in an activated virtual environment. Edit your Blood code, then open a fresh Python process when Fibrin says it is ready. A running process keeps its loaded extension. Press Ctrl+C to stop watching.
+
+The watcher also picks up added and deleted sources, Python files, package metadata, workspace members and declared native inputs. A build error leaves the last successful native module in place. Fix the file and the watcher retries. It reruns the installer when the editable wheel's metadata or target path changes.
+
+Development builds of `build`, `develop`, `test`, `check` and `stubgen` reuse Blood's project-specific compiler database. Each invocation stages a fresh source tree. With unchanged inputs, the wheel builder can reuse the native module and stubs. Edits that leave the generated C interface unchanged can reuse the compiled adapter. Custom native dependencies and external compiler flags disable final artifact reuse.
+
+Use `--no-cache` for a clean rebuild, or `fibrin clean` to discard this project's development cache without removing installed modules or `dist/`. Set `FIBRIN_CACHE_DIR` to choose a private cache directory. Release builds, `verify`, `publish` and isolated PEP 517 builds always use fresh project storage.
 
 ## Choose interpreters and ABIs
 
