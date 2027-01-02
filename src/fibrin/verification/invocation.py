@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import reprlib
 from collections.abc import Callable
 from dataclasses import asdict
 
@@ -42,29 +43,47 @@ def call_text(binding: Binding, data: dict) -> str:
             continue
         if binding.fn.output_like >= 0 and i == len(binding.args) - 1 and data["allocate"]:
             continue
-        value = repr(display_value(p.element, data[f"a{i}"]))
+        value = reprlib.repr(display_value(p.element, data[f"a{i}"]))
         if f"s{i}" in data:
             value += f" (shape {data[f's{i}']})"
-        args.append(p.name + "=" + value)
+        args.append(value if binding.fn.args[i].kind == "pos" else p.name + "=" + value)
     return f"{binding.fn.name}({', '.join(args)})"
+
+
+def _return_text(b: Binding, value: object) -> str:
+    if b.result.kind == "array" and isinstance(value, list):
+        shape, items = value
+        return f"shape {shape} {reprlib.repr(display_value(b.result.element, items))}"
+    return reprlib.repr(display_value(b.result.element, value))
 
 
 def outcome(b: Binding, reply: dict) -> str:
     if "trap" in reply:
         return f"trap {reply['trap']}"
+    if "problem" in reply:
+        return str(reply["problem"])
+    writable = [p for p in b.args if p.mode == "mut"]
+    changes = reply.get("mutations", [])
     if "reply" in reply:
         raw = reply["reply"]
+        if writable:
+            changes = [json.loads(v) for v in raw[-len(writable) :]]
+            raw = raw[: -len(writable)]
         if raw[0] == "error":
-            return " ".join(v for v in raw[1:] if v)
-        value = json.loads(raw[1])
+            text = " ".join(v for v in raw[1:] if v)
+        else:
+            value = json.loads(raw[1])
+            if b.result.kind == "array":
+                value = list(map(json.loads, value))
+            text = _return_text(b, value)
     elif "error" in reply:
         err = reply["error"]
-        return f"{err['name']}({err['message']!r})" + (f" {err['attrs']}" if err["attrs"] else "")
-    elif "problem" in reply:
-        return str(reply["problem"])
+        text = f"{err['name']}({err['message']!r})" + (f" {err['attrs']}" if err["attrs"] else "")
     else:
-        value = reply["value"]
-    return repr(display_value(b.result.element, value)) if b.result.kind != "array" else repr(value)
+        text = _return_text(b, reply["value"])
+    for p, value in zip(writable, changes, strict=False):
+        text += f"  {p.name}={reprlib.repr(display_value(p.element, value))}"
+    return text
 
 
 def wheel_options(binding: Binding) -> dict:
