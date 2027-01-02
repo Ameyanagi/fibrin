@@ -77,6 +77,14 @@ def _bits(value: float, ty: str) -> int:
     return int.from_bytes(struct.pack("<" + CODES[ty], value), "little")
 
 
+def _number(bits: int, ty: str) -> float:
+    return struct.unpack("<" + CODES[ty], bits.to_bytes(int(ty[1:]) // 8, "little"))[0]
+
+
+def _attribute(value: Any) -> Any:
+    return {"float64": _bits(value, "f64")} if isinstance(value, float) else value
+
+
 def _value(value: Any, spec: dict) -> Any:
     ty = spec["element"]
     if spec["kind"] == "array":
@@ -166,6 +174,12 @@ class Wheel:
                 continue
             ty = p["element"]
             value = case[f"a{i}"]
+            if ty in ("f32", "f64") and value is not None:
+                value = (
+                    [_number(x, ty) for x in value]
+                    if isinstance(value, list)
+                    else _number(value, ty)
+                )
             if p["kind"] == "array":
                 value = self.numpy.array(value, dtype=("?" if ty == "bool" else CODES[ty])).reshape(
                     case[f"s{i}"]
@@ -223,7 +237,9 @@ class Wheel:
                 "module": type(exc).__module__,
                 "bases": [cls.__qualname__ for cls in type(exc).__mro__],
                 "attrs": {
-                    name: getattr(exc, name) for name in request["fields"] if hasattr(exc, name)
+                    name: _attribute(getattr(exc, name))
+                    for name in request["fields"]
+                    if hasattr(exc, name)
                 },
             }
         else:
@@ -247,11 +263,11 @@ class Wheel:
             p = params[i]
             if raw[0] != 37 or raw[-1] != 73:
                 response["problem"] = f"guard changed for {p['name']}"
-            if probe and _value(raw[1:-1], p) != _value(case[f"a{i}"], p):
+            if probe and _value(raw[1:-1], p) != case[f"a{i}"]:
                 response["problem"] = f"rejected input changed {p['name']}"
             if p["mode"] == "mut":
                 mutations.append(_value(raw[1:-1], p))
-            elif _value(raw[1:-1], p) != _value(case[f"a{i}"], p):
+            elif _value(raw[1:-1], p) != case[f"a{i}"]:
                 response["problem"] = f"read-only data changed for {p['name']}"
         if "allocated" in response:
             mutations.append(response.pop("allocated"))

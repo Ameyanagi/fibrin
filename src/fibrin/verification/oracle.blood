@@ -1,6 +1,18 @@
 // A private reference library. No CPython imports or generated adapter calls.
 namespace fibrin_cases
 
+priv struct Captured { data: Vec<str> }
+
+// Keep the Blood case name independent of the Python platform's errno.
+priv fn io_tag(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "NotFound", .Denied => "Denied", .NotPermitted => "NotPermitted",
+        .Exists => "Exists", .NotDir => "NotDir", .IsDir => "IsDir", .Invalid => "Invalid",
+        .NotEmpty => "NotEmpty", .TimedOut => "TimedOut", .BrokenPipe => "BrokenPipe",
+        .WouldBlock => "WouldBlock", .UnexpectedEof => "UnexpectedEof", .Other { code } => "$code",
+    }
+}
+
 @export("fb_draw")
 pub fn draw(seed: u64, mut output: [u64]) {
     let tape = std.tape.fresh(seed)
@@ -43,7 +55,19 @@ priv fn bits64(values: [f64]) -> str {
     std.json.encode(out)
 }
 
-priv fn array_response(shape: str, data: str) -> str {
-    let pair: Vec<str> = [shape.clone(), data.clone()]
+priv fn floats32(values: [u32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for v in values { out.push(std.f32.from_bits(v)) }
+    out
+}
+
+priv fn floats64(values: [u64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in values { out.push(std.f64.from_bits(v)) }
+    out
+}
+
+priv fn encoded_pair(first: str, second: str) -> str {
+    let pair: Vec<str> = [first.clone(), second.clone()]
     std.json.encode(pair)
 }

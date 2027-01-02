@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import struct
 from typing import Any
 
+from .cases import from_bits
 from .plan import FLOATS, INTS, SCALARS, Binding, Value
 
 
@@ -17,12 +19,9 @@ def _same(a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, float):
+        return (math.isnan(a) and math.isnan(b)) or struct.pack("d", a) == struct.pack("d", b)
     return bool(a == b)
-
-
-def _unpack(bits: int, ty: str) -> float:
-    size = int(ty[1:]) // 8
-    return struct.unpack("<f" if size == 4 else "<d", bits.to_bytes(size, "little"))[0]
 
 
 def _equal(spec: Value, a: Any, b: Any) -> bool:
@@ -34,7 +33,9 @@ def _equal(spec: Value, a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(
             _equal(Value("scalar", spec.element), x, y) for x, y in zip(a, b, strict=True)
         )
-    return a == b or (math.isnan(_unpack(a, spec.element)) and math.isnan(_unpack(b, spec.element)))
+    return a == b or (
+        math.isnan(from_bits(a, spec.element)) and math.isnan(from_bits(b, spec.element))
+    )
 
 
 def _type(spec: Value, value: Any) -> str:
@@ -49,13 +50,42 @@ def _type(spec: Value, value: Any) -> str:
     return spec.element
 
 
+def _os_error(tag: str, message: str, path: str) -> tuple[str, str, dict]:
+    numbers = {
+        "NotFound": errno.ENOENT,
+        "Denied": errno.EACCES,
+        "NotPermitted": errno.EPERM,
+        "Exists": errno.EEXIST,
+        "NotDir": errno.ENOTDIR,
+        "IsDir": errno.EISDIR,
+        "Invalid": errno.EINVAL,
+        "NotEmpty": errno.ENOTEMPTY,
+        "TimedOut": errno.ETIMEDOUT,
+        "BrokenPipe": errno.EPIPE,
+        "WouldBlock": errno.EAGAIN,
+    }
+    if tag == "UnexpectedEof":
+        expected = OSError(f"{message}: {path}" if path else message)
+    else:
+        number = numbers[tag] if tag in numbers else int(tag)
+        expected = OSError(number, message, path) if path else OSError(number, message)
+    attributes = {key: getattr(expected, key) for key in ("errno", "filename", "strerror")}
+    return type(expected).__name__, str(expected), attributes
+
+
+def _detail(ty: str, data: Any) -> Any:
+    if ty in FLOATS and data is not None:
+        return from_bits(int(data[0]) if isinstance(data, list) else data, ty)
+    return data
+
+
 def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
-    _, tag, message, *fields = outcome
+    _, symbol, tag, message, *fields = outcome
     raw = [json.loads(v) for v in fields]
     fn = b.fn
-    if b.failure == "py.Error":
+    if symbol == "py.Error":
         return tag, message, {}
-    if e := b.exception:
+    if e := b.failures[symbol].exception:
         name = fn.error or e.name
         attrs = {}
         if e.variants:
@@ -63,7 +93,7 @@ def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
             label = v.alias if b.rich else v.name
             if b.rich and not fn.error:
                 name += "." + label
-                attrs = {f.name: raw[int(f.source)] for f in v.details}
+                attrs = {f.name: _detail(f.ty, raw[int(f.source)]) for f in v.details}
             if "message" in v.fields and v.args[v.fields.index("message")] == "str":
                 message = raw[v.fields.index("message")]
             elif v.args == ["str"]:
@@ -73,6 +103,8 @@ def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
                     (
                         "..."
                         if ty not in SCALARS
+                        else value[1]
+                        if ty in FLOATS
                         else str(value).lower()
                         if ty == "bool"
                         else str(value)
@@ -84,7 +116,7 @@ def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
             if not e.message and not fn.show_error:
                 message = e.name if b.returns_result else f"{fn.name} failed"
             if b.rich and not fn.error:
-                attrs = {d.name: x for d, x in zip(e.details, raw, strict=True)}
+                attrs = {d.name: _detail(d.ty, x) for d, x in zip(e.details, raw, strict=True)}
         return name, message, attrs
     standard = {
         "std.Overflow": ("OverflowError", "arithmetic overflow"),
@@ -93,10 +125,14 @@ def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
         "std.json.Bad": ("ValueError", message),
         "std.Malformed": ("ValueError", f"malformed input at byte {raw[0] if raw else 0}"),
     }
-    if b.rich and b.failure in standard:
-        kind, detail = standard[b.failure]
+    if b.rich and symbol in ("std.sys.IoError", "std.os.Errno"):
+        if fn.error:
+            return fn.error, message, {}
+        return _os_error(tag, message, raw[0] if raw else "")
+    if b.rich and symbol in standard:
+        kind, detail = standard[symbol]
         return fn.error or kind, message if fn.show_error else detail, {}
-    if b.failure == "()" and b.returns_result:
+    if symbol == "()" and b.returns_result:
         message = "operation failed"
     if not b.returns_result and not fn.show_error:
         message = f"{fn.name} failed"
@@ -140,19 +176,21 @@ def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
                 return f"writable buffer {p.name} differs from the direct Blood call"
     if reply[0] == "error":
         name, message, attrs = _exception(b, reply)
+        exc = b.failures[reply[1]].exception
         if name != err.get("name"):
             return f"expected {name}, got {err.get('name', 'a return value')}"
-        if (
-            b.exception
-            and not b.fn.error
-            and (b.exception.base not in err["bases"] or err["module"] != module)
-        ):
-            return f"expected {module}.{name} derived from {b.exception.base}, got {err!r}"
+        if exc and not b.fn.error and (exc.base not in err["bases"] or err["module"] != module):
+            return f"expected {module}.{name} derived from {exc.base}, got {err!r}"
+        if name == "KeyError" or (exc and not b.fn.error and exc.base == "KeyError"):
+            message = str(KeyError(message))
         if message != err.get("message"):
             return f"expected {name}({message!r}), got {err.get('message')!r}"
         for field, value in attrs.items():
-            if field not in err["attrs"] or not _same(value, err["attrs"][field]):
-                return f"{name}.{field} expected {value!r}, got {err['attrs'].get(field, '<missing>')!r}"
+            actual = err["attrs"].get(field, "<missing>")
+            if isinstance(actual, dict) and "float64" in actual:
+                actual = from_bits(actual["float64"], "f64")
+            if field not in err["attrs"] or not _same(value, actual):
+                return f"{name}.{field} expected {value!r}, got {actual!r}"
         return None
     if err:
         return f"unexpected {err['name']}({err['message']!r})"

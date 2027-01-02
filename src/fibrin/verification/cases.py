@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import struct
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
@@ -20,15 +21,23 @@ def _integer_bounds(ty: str) -> tuple[int, int]:
     return (0, half * 2 - 1) if ty[0] == "u" else (-half, half - 1)
 
 
+def from_bits(bits: int, ty: str) -> float:
+    size = int(ty[1:]) // 8
+    return struct.unpack("<f" if size == 4 else "<d", bits.to_bytes(size, "little"))[0]
+
+
 def _scalar(ty: str, draw: int) -> Any:
     if ty == "str":
-        strings = ["", "a", "é", "東京", "ab\0cd", "🧶", "e\u0301", "𝄞\n"]
+        strings = ["", "a", "é", "東京", "ab\0cd", "🧶", "e\u0301", "𝄞\n", "ok", "bad"]
         return strings[draw] if draw < len(strings) else format(draw, "x")
     if ty == "bool":
         return bool(draw % 2)
     if ty in FLOATS:
-        edges = [0.0, 1.0, -1.0, -0.0, 0.5, -3.0, 2.0]
-        return edges[draw] if draw < len(edges) else (draw % 257 - 128) / 8.0
+        # Both workers receive the same exact IEEE value. JSON numeric
+        # literals cannot represent NaN, infinity or all f32 roundings.
+        edges = [0.0, 1.0, -1.0, -0.0, 0.5, -3.0, 2.0, 0.1, math.inf, -math.inf, math.nan]
+        number = edges[draw] if draw < len(edges) else (draw % 257 - 128) / 8.0
+        return int.from_bytes(struct.pack("<f" if ty == "f32" else "<d", number), "little")
     lo, hi = _integer_bounds(ty)
     special = [0, 1, 2, 3, 4, 5, 6, 7, max(lo, -3), lo, hi, max(lo, -1)]
     if draw < len(special):

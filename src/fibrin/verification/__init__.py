@@ -14,7 +14,7 @@ from ..toolchain import Target
 from . import cases
 from .compare import compare
 from .oracle import compile_oracle
-from .plan import Binding, plan
+from .plan import FLOATS, Binding, plan
 from .process import Worker
 
 
@@ -39,7 +39,14 @@ def _call(binding: Binding, data: dict) -> str:
             continue
         if binding.fn.output_like >= 0 and i == len(binding.args) - 1 and data["allocate"]:
             continue
-        value = repr(data[f"a{i}"])
+        raw = data[f"a{i}"]
+        if p.element in FLOATS and raw is not None:
+            raw = (
+                [cases.from_bits(x, p.element) for x in raw]
+                if isinstance(raw, list)
+                else cases.from_bits(raw, p.element)
+            )
+        value = repr(raw)
         if f"s{i}" in data:
             value += f" (shape {data[f's{i}']})"
         args.append(p.name + "=" + value)
@@ -59,10 +66,13 @@ class _Run:
         self.errors = 0
         self.probes = list(cases.conversion_checks(binding, numpy))
         fields: set[str] = set()
-        if e := binding.exception:
-            fields.update(d.name for d in e.details)
-            for variant in e.variants:
-                fields.update(d.name for d in variant.details)
+        for failure in binding.failures.values():
+            if failure.symbol in ("std.sys.IoError", "std.os.Errno"):
+                fields.update(("errno", "filename", "strerror"))
+            if e := failure.exception:
+                fields.update(d.name for d in e.details)
+                for variant in e.variants:
+                    fields.update(d.name for d in variant.details)
         self.options = {
             "mode": "call",
             "name": binding.fn.name,

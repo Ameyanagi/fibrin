@@ -9,7 +9,7 @@ from pathlib import Path
 from ..compiler import Build
 from ..errors import FibrinError
 from ..model import ErrorVariant
-from .plan import FLOATS, SCALARS, Binding, Value
+from .plan import FLOATS, SCALARS, Binding, Failure, Value
 
 
 def _encoded(value: Value, expr: str) -> str:
@@ -17,7 +17,7 @@ def _encoded(value: Value, expr: str) -> str:
         return '"null"'
     if value.kind == "array":
         items = _encoded(Value("vector", value.element), expr + ".values")
-        return f"array_response(std.json.encode({expr}.shape), {items})"
+        return f"encoded_pair(std.json.encode({expr}.shape), {items})"
     if value.element in FLOATS:
         if value.kind in ("slice", "vector"):
             return f"bits{value.element[1:]}({expr})"
@@ -28,48 +28,91 @@ def _encoded(value: Value, expr: str) -> str:
     return f"std.json.encode({expr})"
 
 
-def _variant(v: ErrorVariant) -> str:
+def _variant(symbol: str, v: ErrorVariant) -> str:
     params, values = [], []
     for i, ty in enumerate(v.args):
         name = f"field{i}"
-        capture = ty in SCALARS or any(d.source == str(i) for d in v.details)
+        detail = next((d for d in v.details if d.source == str(i)), None)
+        capture = ty in SCALARS or detail is not None
         prefix = f"r#{v.fields[i]}: " if v.fields else ""
         params.append(prefix + (name if capture else "_"))
         # A separate vector preserves the original order, including hidden fields.
-        values.append(f"std.json.encode({name})" if capture else '"null"')
+        if ty in FLOATS:
+            # Blood formats a float for the enum's message but the public
+            # attribute carries its exact value, including f32 rounding.
+            values.append(f'encoded_pair(std.json.encode({name}.to_bits()), "${name}")')
+        elif detail and detail.optional and detail.ty in FLOATS:
+            values.append(_encoded(Value("option", detail.ty), name))
+        else:
+            values.append(f"std.json.encode({name})" if capture else '"null"')
     pattern = f".r#{v.name}"
     if params:
         left, right = (" { ", " }") if v.fields else ("(", ")")
         pattern += left + ", ".join(params) + right
-    return (
-        f'{pattern} => ["error", "{v.name}", ""]'
-        if not values
-        else f'{pattern} => ["error", "{v.name}", "", {", ".join(values)}]'
-    )
+    fields = "".join(", " + value for value in values)
+    return f'{pattern} => ["error", "{symbol}", "{v.name}", ""{fields}]'
 
 
-def _error(b: Binding) -> str:
+def _error(b: Binding, failure: Failure) -> str:
     """Record the original Blood tag, message and public fields, never a Python class."""
-    e = b.exception
+    e, ty = failure.exception, failure.symbol
     if e and e.variants:
-        return "match err { " + ", ".join(_variant(v) for v in e.variants) + " }"
-    if b.failure == "py.Error":
-        return '["error", err.kind.clone(), err.message.clone()]'
+        return "match err { " + ", ".join(_variant(ty, v) for v in e.variants) + " }"
+    if ty == "py.Error":
+        return '["error", "py.Error", err.kind.clone(), err.message.clone()]'
+    if b.rich and not b.fn.error:
+        if ty == "std.sys.IoError":
+            return (
+                '["error", "std.sys.IoError", io_tag(err.kind), err.kind.message(), '
+                "std.json.encode(err.path)]"
+            )
+        if ty == "std.os.Errno":
+            return '["error", "std.os.Errno", "${err.code}", err.message()]'
     message = '""'
     details = []
     if e:
         if e.message:
             message = "err.message.clone()"
-        details = [f"std.json.encode(err.r#{d.source})" for d in e.details]
-    elif b.failure == "std.Malformed":
+        details = [
+            _encoded(Value("option" if d.optional else "scalar", d.ty), f"err.r#{d.source}")
+            for d in e.details
+        ]
+    elif ty == "std.Malformed":
         details = ["std.json.encode(err.at)"]
-    elif b.failure == "std.json.Bad":
+    elif ty == "std.json.Bad":
         message = "err.format()"
-    elif b.failure == "str":
-        message = "err.clone()"
-    if b.fn.show_error or (b.returns_result and not e and not b.rich and b.failure != "()"):
+    elif ty == "std.sys.IoError" and b.rich:
         message = '"$err"'
-    return "[" + ", ".join(['"error"', '""', message, *details]) + "]"
+    elif ty == "std.os.Errno" and b.rich:
+        message = "err.message()"
+    elif ty == "str":
+        message = "err.clone()"
+    if b.fn.show_error or (b.returns_result and not e and not b.rich and ty != "()"):
+        message = '"$err"'
+    return "[" + ", ".join(['"error"', f'"{ty}"', '""', message, *details]) + "]"
+
+
+def _mixed(b: Binding, call: str) -> str:
+    """Catch each concrete failure without using the extension's exception adapters."""
+    arms = []
+    for failure in b.failures.values():
+        shape = failure.shape
+        assert shape is not None
+        symbol = failure.symbol
+        if not symbol.startswith("std."):
+            symbol = b.fn.symbol.rsplit(".", 1)[0] + ".r#" + symbol
+        patterns = [(symbol, shape.fields, True)]
+        if shape.variants:
+            patterns = [(symbol + ".r#" + v.name, v.members, v.named) for v in shape.variants]
+        for name, fields, named in patterns:
+            parts = ", ".join(
+                (f"r#{field}: " if named else "") + f"field{i}" for i, field in enumerate(fields)
+            )
+            pattern = name + (" { " + parts + " }" if named else f"({parts})" if parts else "")
+            arms.append(
+                f"{pattern} => {{ let err = {pattern}; fail Captured {{ data: {_error(b, failure)} }} }}"
+            )
+    return "try { " + call + " catch { " + ", ".join(arms) + " } }"
 
 
 def _adapter(b: Binding, index: int) -> str:
@@ -82,6 +125,17 @@ def _adapter(b: Binding, index: int) -> str:
         n = f"a{i}"
         ty = p.element
         var = f"c.{n}"
+        if p.element in FLOATS:
+            ty = "u" + p.element[1:]
+            if p.kind == "scalar":
+                var = f"std.{p.element}.from_bits({var})"
+            elif p.kind == "option":
+                var = (
+                    f"match {var} {{ .Some(v) => .Some(std.{p.element}.from_bits(v)), "
+                    ".None => .None }"
+                )
+            else:
+                var = f"floats{p.element[1:]}({var})"
         if p.kind in ("vector", "bytes", "array", "slice"):
             ty = f"Vec<{ty}>"
         elif p.kind == "option":
@@ -98,7 +152,8 @@ def _adapter(b: Binding, index: int) -> str:
         if p.layout == "view":
             var = f"py.View.new<{p.element}>({var}, move layout{i})"
         fields.append(f"{n}: {ty}")
-        prepare.append(f"let {n} = {var}")
+        annotation = f": Option<{p.element}>" if p.kind == "option" else ""
+        prepare.append(f"let {n}{annotation} = {var}")
         if p.default and default is None:
             default = len(args)
         args.append(("mut " if p.mode == "mut" else "move " if p.mode == "move" else "") + n)
@@ -109,12 +164,16 @@ def _adapter(b: Binding, index: int) -> str:
 
     def invoke(arguments: list[str]) -> str:
         call = f"{b.fn.symbol}({', '.join(arguments)})"
-        if b.failure:
-            if not b.returns_result:
+        if b.failures:
+            if len(b.failures) > 1:
+                call, failure = _mixed(b, call), "err.data"
+            else:
+                failure = _error(b, next(iter(b.failures.values())))
+            if not b.returns_result and len(b.failures) == 1:
                 call = "try " + call
             value = _encoded(b.result, "value")
             capture = "_" if b.result.element == "()" else "value"
-            return f'match {call} {{ .Ok({capture}) => ["ok", {value}], .Err(err) => {_error(b)} }}'
+            return f'match {call} {{ .Ok({capture}) => ["ok", {value}], .Err(err) => {failure} }}'
         if b.result.element == "()":
             return f'{{ {call}; ["ok", "null"] }}'
         return f'{{ let value = {call}; ["ok", {_encoded(b.result, "value")}] }}'

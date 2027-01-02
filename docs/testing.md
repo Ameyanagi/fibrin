@@ -33,10 +33,10 @@ Use this on deterministic, service-free module functions that are safe to call r
 
 By default, each function gets 24 cases. These interleave fixed boundaries with draws from Blood's `std.Tape`, then check Python conversion failures separately. With binding checks enabled, `--seed` and `--trials` control the generated cases. Use `-k` and `--engine` to select ordinary Blood tests. Use a separate run for a Blood seed sweep or fuzzing.
 
-- Inputs and outputs include fixed-width integers, booleans, floats, strings, bytes, simple options, vectors and numeric arrays. The comparison distinguishes signed zeros and accepts different NaN payloads.
-- For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure.
+- Inputs and outputs include fixed-width integers, booleans, floats, strings, bytes, simple options, vectors and numeric arrays. Floating-point values travel as bits, including infinities and NaNs. The comparison distinguishes signed zeros and accepts different NaN payloads.
+- For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure. This includes rich failures with multiple concrete types and the platform-specific exception, error number and filename for `std.sys.IoError` and `std.os.Errno`.
 - Borrowed slices exercise writable storage, guards, defaults, wrong dtypes, misalignment, readonly exports, overlap and buffer release on success and failure. With NumPy installed, the checks include transposed, broadcast, reversed and byte-swapped buffers, `py.Array` and allocation for `out=`. Fibrin checks the shape and identity of a supplied output and compares any changes to it, even on failure. Check performance separately to measure allocation costs.
-- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, multiple failure types and unsupported type combinations still need explicit tests.
+- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests.
 
 On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
 

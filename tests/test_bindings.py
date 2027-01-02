@@ -44,7 +44,7 @@ def _break_adapter(monkeypatch, before, after):
         path = build.source / "fibrin_bindings.blood"
         generated = path.read_text(encoding="utf-8")
         assert before in generated
-        path.write_text(generated.replace(before, after, 1), encoding="utf-8")
+        path.write_text(generated.replace(before, after), encoding="utf-8")
         archive(build)
 
     monkeypatch.setattr(Build, "archive", broken)
@@ -83,6 +83,17 @@ def test_wrong_error_detail_is_observable(monkeypatch, capfd, errors):
     assert "fibrin verify --replay fb1_" in err
 
 
+def test_wrong_file_name_is_observable(monkeypatch, capfd, errors):
+    _break_adapter(
+        monkeypatch,
+        "py.io_error(e)",
+        'py.io_error(std.sys.IoError { kind: e.kind, path: "changed" })',
+    )
+    assert main(["verify", str(errors), "--offline", "--binding", "raise_io"]) == 1
+    err = capfd.readouterr().err
+    assert "binding mismatch" in err and "changed" in err and "FileNotFoundError" in err
+
+
 def test_errors_and_skipped_exports(capfd, errors):
     command = ["verify", str(errors), "--offline"]
     assert main([*command, "--bindings", "--seed", "0", "--trials", "24"]) == 0
@@ -90,6 +101,8 @@ def test_errors_and_skipped_exports(capfd, errors):
     assert "callback_result (requires services)" in out
     assert "async_count (async function)" in out
     assert "count passed 24 cases" in out and "lookup_result passed" in out
+    for name in ("standard", "raise_io", "override_io", "read_first", "read_sample"):
+        assert f"{name} passed 24 cases" in out
     assert "exceptions)" in out and "conversion checks" in out
     assert main([*command, "--binding", "callback_result"]) == 1
     assert "cannot verify callback_result" in capfd.readouterr().err
@@ -208,3 +221,35 @@ def test_implicit_none_and_float_options(tmp_path, capfd):
     (root / "tests").rmdir()
     assert main(["verify", str(root), "--bindings", "--offline"]) == 0
     assert "optional passed 24 cases" in capfd.readouterr().out
+
+
+def test_multiple_rich_failures_and_exact_floating_point_fields(tmp_path, capfd):
+    root = create(tmp_path / "rich_types")
+    config = root / "pyproject.toml"
+    config.write_text(config.read_text() + "\nrich-errors = true\n")
+    (root / "tests/test_add.py").unlink()
+    (root / "tests").rmdir()
+    (root / "src/lib.blood").write_text(
+        """
+/// @py(exception="ValueError")
+pub struct Bad { message: str, code: i64, weight: f32 }
+/// @py(exception="LookupError")
+pub enum Missing { All, Index(i64), Scale(f32), Hint { value: f64, extra: Option<f32> } }
+
+pub fn choose(n: i64, value: f64) -> i64 fails { Bad, Missing, std.Overflow } {
+    if n < 0 { fail Bad { message: "negative", code: n, weight: 0.1 } }
+    if n == 0 { fail Missing.All }
+    if n == 1 { fail Missing.Index(n) }
+    if n == 2 { fail Missing.Scale(0.1) }
+    if n == 3 { fail std.Overflow {} }
+    if n == 4 { fail Missing.Hint { value, extra: .Some(0.1) } }
+    n
+}
+
+pub fn key() fails { py.Error } { fail py.key_error("unknown name") }
+pub fn ratio(x: f32) fails { Bad } { fail Bad { message: "failed", code: 0, weight: x } }
+pub fn copy(values: Vec<f64>) -> Vec<f64> { values.clone() }
+"""
+    )
+    assert main(["verify", str(root), "--bindings", "--offline"]) == 0
+    assert "Verified 4 bindings, 0 skipped" in capfd.readouterr().out

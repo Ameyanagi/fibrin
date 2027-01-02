@@ -9,13 +9,21 @@ from dataclasses import asdict, dataclass
 
 from ..compiler import Build
 from ..errors import FibrinError
-from ..model import ExceptionDef, Function, Module
+from ..model import ExceptionDef, FailureShape, Function, Module
 from ..signatures import parse_signature
 
 INTS = {f"{prefix}{size}" for prefix in "iu" for size in (8, 16, 32, 64)}
 FLOATS = {"f32", "f64"}
 SCALARS = INTS | FLOATS | {"bool", "str"}
-STANDARD = {"std.Overflow", "std.DivByZero", "std.NotFound", "std.Malformed", "std.json.Bad"}
+STANDARD = {
+    "std.Overflow",
+    "std.DivByZero",
+    "std.NotFound",
+    "std.Malformed",
+    "std.json.Bad",
+    "std.sys.IoError",
+    "std.os.Errno",
+}
 
 
 @dataclass(frozen=True)
@@ -34,13 +42,19 @@ class Argument(Value):
     layout: str
 
 
+@dataclass(frozen=True)
+class Failure:
+    symbol: str
+    exception: ExceptionDef | None
+    shape: FailureShape | None
+
+
 @dataclass
 class Binding:
     fn: Function
     args: list[Argument]
     result: Value
-    failure: str
-    exception: ExceptionDef | None
+    failures: dict[str, Failure]
     returns_result: bool
     rich: bool
 
@@ -53,10 +67,11 @@ class Binding:
         del fn["doc"], fn["result"]
         for p in fn["args"]:
             del p["ty"]
-        if exception := data["exception"]:
-            del exception["doc"]
-            for variant in exception["variants"]:
-                del variant["doc"]
+        for failure in data["failures"].values():
+            if exception := failure["exception"]:
+                del exception["doc"]
+                for variant in exception["variants"]:
+                    del variant["doc"]
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:20]
 
     @property
@@ -97,15 +112,21 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
         raise ValueError("more than 24 arguments")
     result = m.types[fn.result]
     fallible = result.kind == "Result"
-    failures = [*fn.failures, *([result.failure] if fallible else [])]
-    if len(failures) > 1:
-        raise ValueError("multiple failure types")
-    failure = failures[0] if failures else ""
-    exception = next((e for e in m.exceptions if failure and e.symbol == failure), None)
-    if failure and not exception and failure not in {"py.Error", "str", "()", *STANDARD}:
-        raise ValueError(f"opaque failure {failure}")
-    if fn.show_error and exception and exception.variants:
-        raise ValueError("custom enum display")
+    if fn.failures and fallible:
+        raise ValueError("combined fails and Result")
+    failures = {}
+    for failure in [result.failure] if fallible else fn.failures:
+        exception = next((e for e in m.exceptions if e.symbol == failure), None)
+        if not exception and failure not in {"py.Error", "str", "()", *STANDARD}:
+            raise ValueError(f"opaque failure {failure}")
+        if fn.show_error and exception and exception.variants:
+            raise ValueError("custom enum display")
+        shape = None
+        if len(fn.failures) > 1:
+            shape = next((s for s in m.failure_shapes if s.symbol == failure), None)
+            if not shape:
+                raise ValueError(f"cannot distinguish {failure} in a mixed failure list")
+        failures[failure] = Failure(failure, exception, shape)
     args = []
     raw = [q for q in decl.params if q.ty != "py.Layout"]
     for p, q in zip(fn.args, raw, strict=True):
@@ -132,7 +153,7 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
         ):
             raise ValueError("custom Python defaults")
     value = _form(m, result.children[0] if fallible else fn.result)
-    return Binding(fn, args, value, failure, exception, fallible, m.rich_errors)
+    return Binding(fn, args, value, failures, fallible, m.rich_errors)
 
 
 def plan(build: Build, spec: Module, selected: list[str]) -> tuple[list[Binding], list[str]]:
