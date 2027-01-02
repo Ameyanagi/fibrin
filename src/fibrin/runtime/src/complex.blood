@@ -1,0 +1,6 @@
+namespace py
+
+/// A Python complex value with double-precision components.
+@derive(Copy)
+@repr(C)
+pub struct Complex { real: f64, imag: f64 }

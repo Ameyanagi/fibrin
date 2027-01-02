@@ -69,6 +69,22 @@ Pass `-i` once per installed interpreter. The first example needs two wheels. Bo
 
 Minimum stable ABI versions from 3.11 through 3.15 are supported. The target headers must be at least as new as the minimum. The Python package's `requires-python` constraint also applies. A dual-ABI build uses CPython 3.15's module export slots and relative instance storage. See [Python stable ABI documentation](https://docs.python.org/3/c-api/stable.html).
 
+## Windows x64
+
+Windows extension builds are experimental. Use x64 CPython with development headers and import libraries, the [Blood 0.0.30 Windows distribution](https://github.com/anomalyco/blood/releases/tag/v0.0.30), LLVM (`clang.exe` and `lld-link.exe`), the Visual Studio C++ build tools and a Windows SDK. Place Blood and LLVM on `PATH`. Start in a Developer PowerShell for x64.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install 'git+https://github.com/Ameyanagi/fibrin.git'
+fibrin new tally
+fibrin doctor tally --probe
+fibrin verify tally --bindings
+fibrin build tally --release
+```
+
+Fibrin compiles the C adapter and Blood code into one `.pyd` with Blood's Windows shared-library linker. It generates the C declarations in a temporary build and compares them with the final exports. Only the final module goes into the wheel. Put native build options in `Ffi.windows` in your package manifest. Standalone embedding is available on Linux and macOS. If your account cannot create symbolic links, use `develop --watch` to refresh Python files after edits.
+
 ## Build Linux wheels for distribution
 
 Install the optional repair tools in the environment running the CLI. Isolated Python builds install them automatically when you request a portable Linux policy.

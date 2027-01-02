@@ -92,6 +92,10 @@ def _flags(target: Target) -> list[str]:
 
 
 def embed(build: Build, target: Target, output: Path, entry: str = "run") -> None:
+    if target.platform == "win32":
+        raise FibrinError(
+            "Windows supports extension builds. Standalone embedding requires Linux or macOS."
+        )
     program = build.project
     program.check_interpreter(target)
     if not re.fullmatch(r"[A-Za-z_]\w*", entry, re.ASCII):

@@ -28,7 +28,7 @@ assert Counter(40).increment(by=2) == 42
 
 ## Try it
 
-Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS), Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+.
+Install [Blood](https://github.com/anomalyco/blood#get-started), Clang 16 or newer (Clang 18+ on Linux arm64, Apple Clang 17+ on macOS), Git and Python development headers. Use a virtual environment on Linux x86-64, Linux arm64 or Apple Silicon macOS 15+. For Windows x64, see the [experimental Windows instructions](docs/packaging.md#windows-x64).
 
 ```sh
 blood toolchain install 0.0.30
@@ -201,7 +201,7 @@ For multi-interpreter builds, mixed projects, portable Linux wheels and Python b
 - Signed and unsigned integers through 64 bits, floats, strict booleans, Unicode, byte strings, buffer views, options, tuples, vectors, maps, sets, enums with or without payloads, structs, and dynamic Python objects.
 - Positional-only and keyword-only arguments, defaults, `*args`, `**kwargs`, docstrings, constants, properties, class and static methods, subclassing, custom exceptions, callbacks, and asyncio thread offload.
 - Standard CPython stable ABI from 3.11, version-specific builds, free-threaded CPython, and per-interpreter state.
-- Native Linux and Apple Silicon builds. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. Windows, PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
+- Native Linux and Apple Silicon builds, plus experimental Windows x64 extensions. Linux defaults to a local tag. Use `--compatibility manylinux` with auditwheel for a portability check and repair. PyPy, GraalPy, cross compilation, and full PyO3 protocol coverage remain open.
 
 ## Development
 

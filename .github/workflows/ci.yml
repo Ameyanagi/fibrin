@@ -141,3 +141,44 @@ jobs:
           fibrin check tests/fixtures/arrays --offline
           fibrin check tests/fixtures/errors --offline
           fibrin check benchmarks --offline
+
+  windows:
+    name: Windows x64 extension
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      BLOOD_JOBS: '2'
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Build and exercise Windows wheels with the native SDK
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec') { throw 'Blood archive digest mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          $env:PATH = "$env:RUNNER_TEMP\blood\bin;C:\Program Files\LLVM\bin;$env:PATH"
+          blood --version
+          clang --version
+          python -m pip install . pytest numpy abi3audit twine
+          python -m pytest -q tests/test_windows.py
+          fibrin new win_example
+          fibrin doctor win_example --probe
+          fibrin verify win_example --offline --bindings
+          fibrin verify tests/fixtures/arrays --offline --binding read_matrix --binding amplify_into
+          fibrin build examples/hello --release -o full --no-abi3
+          fibrin build win_example --release -o stable
+          abi3audit --strict (Get-ChildItem stable\*.whl).FullName
+          python -m pip install (Get-ChildItem full\*.whl).FullName
+          python -I -c "from hello import greet, Counter; assert greet() == 'Hello, world!'; assert Counter(40).increment(2) == 42"

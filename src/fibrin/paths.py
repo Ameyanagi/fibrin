@@ -34,7 +34,7 @@ def ignored(path: Path, *, source: bool = False) -> bool:
 
 def contained(root: Path, path: Path) -> Path:
     """Reject absolute names, traversal and symlink targets outside the project."""
-    if path.is_absolute() or ".." in path.parts or "\\" in str(path):
+    if path.anchor or ".." in path.parts or "\\" in path.as_posix():
         raise FibrinError(f"expected a project-relative path, got {path}")
     try:
         actual = (root / path).resolve()

@@ -101,7 +101,8 @@ def blood_executable() -> str:
 
 
 def cc_command() -> list[str]:
-    command = shlex.split(os.environ.get("CC", "clang"))
+    value = os.environ.get("CC", "clang")
+    command = [value] if shutil.which(value) else shlex.split(value)
     if not command or not shutil.which(command[0]):
         raise FibrinError("install Clang, or select a C11 compiler with CC")
     command[0] = os.path.abspath(shutil.which(command[0]) or command[0])
@@ -158,8 +159,16 @@ class Target:
         target = cls(**json.loads(run([exe, "-I", "-c", _PROBE])))
         if target.impl != "cpython" or target.version[:2] < [3, 11]:
             raise FibrinError("this build requires CPython 3.11 or newer")
-        if target.platform not in ("linux", "darwin") or target.platform != sys.platform:
-            raise FibrinError("the Blood static-library target must be native Linux or macOS")
+        if target.platform not in ("linux", "darwin", "win32") or target.platform != sys.platform:
+            raise FibrinError("select a native Linux, macOS or Windows interpreter")
+        if target.platform == "win32":
+            if (
+                target.machine.lower() not in ("amd64", "x86_64")
+                or platform.machine().lower() not in ("amd64", "x86_64")
+                or target.wheel_platform.replace("-", "_") != "win_amd64"
+            ):
+                raise FibrinError("Windows builds require x64 CPython on Windows x64")
+            return target
         if target.platform == "darwin" and target.machine != "arm64":
             raise FibrinError("Blood static libraries on macOS require Apple Silicon (arm64)")
         if target.machine != platform.machine() or target.machine not in (
@@ -195,6 +204,8 @@ class Target:
     def suffix(self, abi3: bool | str | None) -> str:
         if not self.abi3_minor(abi3):
             return self.config["EXT_SUFFIX"]
+        if self.platform == "win32":
+            return ".pyd"
         return ".abi3t.so" if abi3 == "3.15t" else ".abi3.so"
 
     def tag(self, abi3: bool | str | None) -> str:
@@ -229,6 +240,10 @@ class Target:
             flags.append(f"-DPy_LIMITED_API=0x03{minor:02x}0000")
         if abi3 == "3.15t":
             flags.append("-DPy_TARGET_ABI3T=0x030f0000")
+        if self.platform == "win32":
+            if self.free_threaded and not minor:
+                flags.append("-DPy_GIL_DISABLED=1")
+            return flags
         symbol = f"PyModExport_{leaf}" if abi3 == "3.15t" else f"PyInit_{leaf}"
         if self.platform == "darwin":
             flags += [

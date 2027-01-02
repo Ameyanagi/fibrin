@@ -56,6 +56,10 @@ def doctor(target: Target, path: Path | None, *, machine: bool, probe: bool) -> 
                 if run([target.executable, "-I", "-c", pycheck]).strip() != "1":
                     warnings.append(f"Install pytest in {target.executable} before running verify")
     target.headers()
+    if target.platform == "win32":
+        from .windows import import_library
+
+        import_library(target, abi)
     compiler = blood_executable()
     blood = blood_version(compiler, pin, p.root if p else Path.cwd(), blood_env(pin, offline=True))
     cc = cc_command()

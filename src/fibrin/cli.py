@@ -186,7 +186,8 @@ def _target(opts: argparse.Namespace) -> Target:
     if isinstance(interpreter, list):
         interpreter = interpreter[0]
     if not interpreter and os.environ.get("VIRTUAL_ENV"):
-        interpreter = str(Path(os.environ["VIRTUAL_ENV"]) / "bin" / "python")
+        executable = "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+        interpreter = str(Path(os.environ["VIRTUAL_ENV"]) / executable)
     return Target.detect(interpreter)
 
 

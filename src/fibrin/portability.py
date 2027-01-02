@@ -30,7 +30,7 @@ def validate_policy(name: str) -> str:
 
 def linux_policy(name: str, target: Target) -> str | None:
     validate_policy(name)
-    if name == "native" or (name == "pypi" and target.platform == "darwin"):
+    if name == "native" or (name == "pypi" and target.platform in ("darwin", "win32")):
         return None
     if target.platform != "linux":
         raise FibrinError(f"{name} requires a native Linux build")

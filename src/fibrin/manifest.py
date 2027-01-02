@@ -255,12 +255,51 @@ class Layout:
                 if Path(lib_dir).is_absolute():
                     continue
                 for lib in options.get("libs", []):
-                    archive = contained(manifest.parent, Path(lib_dir) / f"lib{lib}.a")
-                    if archive.is_file():
-                        sources.add(archive)
+                    name = lib.removeprefix("optional=")
+                    for filename in (f"lib{name}.a", f"{name}.lib"):
+                        archive = contained(manifest.parent, Path(lib_dir) / filename)
+                        if archive.is_file():
+                            sources.add(archive)
         return cls(
             selected.parent.relative_to(root),
             primary,
             base.relative_to(root),
             tuple(sorted(sources)),
         )
+
+
+def windows_link(text: str, additions: dict[str, list[str]]) -> str:
+    """Add the bridge to a staged Ffi.windows link while retaining user inputs."""
+    matches = [m for m in _TOKENS.finditer(text) if not m[0].startswith("//")]
+    tokens = [m[0] for m in matches]
+
+    def after(pattern: list[str]) -> int | None:
+        for i in range(len(tokens) - len(pattern) + 1):
+            if tokens[i : i + len(pattern)] == pattern:
+                return i + len(pattern) - 1
+        return None
+
+    start = after(["Ffi", "{"])
+    if start is None:
+        raise FibrinError("Windows extension builds require an ffi: Ffi { ... } declaration")
+    window = after(["windows", ":", "Link", "{"])
+    missing = dict(additions)
+    if window is not None:
+        # Insert at the opening bracket so empty lists and trailing commas work.
+        for i in range(window + 1, len(tokens)):
+            if tokens[i] == "}":
+                break
+            if tokens[i] in missing and tokens[i + 1 : i + 3] == [":", "["]:
+                values = missing.pop(tokens[i])
+                pos = matches[i + 2].end()
+                payload = json.dumps(values)[1:-1]
+                if tokens[i + 3 : i + 4] != ["]"]:
+                    payload += ", "
+                text = text[:pos] + payload + text[pos:]
+                # Token offsets in the remainder of the original text moved.
+                return windows_link(text, missing) if missing else text
+    fields = ", ".join(f"{key}: {json.dumps(values)}" for key, values in missing.items())
+    if window is None:
+        fields = "windows: Link { " + fields + " }"
+    pos = matches[start if window is None else window].end()
+    return text[:pos] + "\n" + fields + "\n" + text[pos:]

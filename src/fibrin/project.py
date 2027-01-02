@@ -121,7 +121,21 @@ class Project:
         return [
             p
             for p in files(self.root, self.python_source, source=True)
-            if p.suffix not in (".pyc", ".pyo", ".pyd", ".so", ".dylib", ".a", ".o")
+            if p.suffix.lower()
+            not in (
+                ".pyc",
+                ".pyo",
+                ".pyd",
+                ".so",
+                ".dylib",
+                ".a",
+                ".o",
+                ".dll",
+                ".lib",
+                ".pdb",
+                ".exp",
+                ".obj",
+            )
         ]
 
     @classmethod

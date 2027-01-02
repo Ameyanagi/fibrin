@@ -122,6 +122,10 @@ class _DevelopmentBuild(Build):
         files = list(ROOT.glob("*.py"))
         files.extend(GENERATOR.rglob("*.blood"))
         files.extend(f for f in NATIVE.rglob("*") if f.is_file())
+        if target.platform == "win32":
+            from .windows import import_library
+
+            files.append(import_library(target, p.abi3))
         for header in (target.include, target.platinclude):
             if header:
                 files.extend(Path(header).rglob("*.h"))

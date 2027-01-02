@@ -55,11 +55,12 @@ def generator(verbose: bool = False) -> Path:
     for path in sorted(GENERATOR.rglob("*.blood")):
         key.update(path.relative_to(GENERATOR).as_posix().encode())
         key.update(path.read_bytes())
-    dest = cache_dir() / f"fibrin-gen-{key.hexdigest()[:24]}"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    dest = cache_dir() / f"fibrin-gen-{key.hexdigest()[:24]}{suffix}"
     if not dest.is_file():
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix="generator-") as tmp:
             temp = Path(tmp)
-            binary = temp / "fibrin-gen"
+            binary = temp / ("fibrin-gen" + suffix)
             run(
                 [
                     compiler,
@@ -413,10 +414,15 @@ class Build:
         if p.gil_used:
             flags.append("-DFIBRIN_GIL_USED=1")
         spec = self.generate()
+        native = self.work / (p.leaf + target.suffix(p.abi3))
+        if target.platform == "win32":
+            from .windows import extension
+
+            extension(self, target, native, flags)
+            return Artifact(native, self.work / "interface.pyi", spec, target.tag(p.abi3))
         if not self._compiled:
             self.archive()
             self._compiled = True
-        native = self.work / (p.leaf + target.suffix(p.abi3))
         flags.extend(self.link_args)
         link(
             self.work,
