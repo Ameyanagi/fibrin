@@ -32,6 +32,16 @@ def _request(binding: Binding, data: dict) -> dict:
     return raw
 
 
+def _display_value(element: str, raw: object) -> object:
+    if isinstance(raw, list):
+        return [_display_value(element, x) for x in raw]
+    if element == "py.Complex" and isinstance(raw, dict):
+        return complex(cases.from_bits(raw["real"], "f64"), cases.from_bits(raw["imag"], "f64"))
+    if element in FLOATS and isinstance(raw, int):
+        return cases.from_bits(raw, element)
+    return raw
+
+
 def _call(binding: Binding, data: dict) -> str:
     args = []
     for i, p in enumerate(binding.args):
@@ -39,14 +49,7 @@ def _call(binding: Binding, data: dict) -> str:
             continue
         if binding.fn.output_like >= 0 and i == len(binding.args) - 1 and data["allocate"]:
             continue
-        raw = data[f"a{i}"]
-        if p.element in FLOATS and raw is not None:
-            raw = (
-                [cases.from_bits(x, p.element) for x in raw]
-                if isinstance(raw, list)
-                else cases.from_bits(raw, p.element)
-            )
-        value = repr(raw)
+        value = repr(_display_value(p.element, data[f"a{i}"]))
         if f"s{i}" in data:
             value += f" (shape {data[f's{i}']})"
         args.append(p.name + "=" + value)
@@ -136,6 +139,10 @@ class _Run:
         )
 
 
+def _count(n: int, unit: str) -> str:
+    return f"{n} {unit}" + ("" if n == 1 else "s")
+
+
 def verify_bindings(
     build: Build,
     spec: Module,
@@ -203,10 +210,14 @@ def verify_bindings(
             for probe in range(len(check.probes)):
                 check.check([4, 0] + [1] * (cases.width(b) - 2), probe)
             print(
-                f"  {b.fn.name} passed {trials} cases ({check.errors} exceptions), {len(check.probes)} conversion checks",
+                f"  {b.fn.name} passed {_count(trials, 'case')} "
+                f"({_count(check.errors, 'exception')}), {_count(len(check.probes), 'conversion check')}",
                 flush=True,
             )
-        print(f"Verified {len(checks)} bindings, {len(skipped)} skipped, seed {seed}", flush=True)
+        print(
+            f"Verified {_count(len(checks), 'binding')}, {len(skipped)} skipped, seed {seed}",
+            flush=True,
+        )
     finally:
         worker.close()
         if oracle:

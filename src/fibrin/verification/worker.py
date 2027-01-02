@@ -23,6 +23,8 @@ CODES = {
     "i64": "q",
     "f32": "f",
     "f64": "d",
+    "py.Complex": "D",
+    "bool": "?",
 }
 
 
@@ -77,7 +79,9 @@ def _bits(value: float, ty: str) -> int:
     return int.from_bytes(struct.pack("<" + CODES[ty], value), "little")
 
 
-def _number(bits: int, ty: str) -> float:
+def _number(bits: Any, ty: str) -> float | complex:
+    if ty == "py.Complex":
+        return complex(_number(bits["real"], "f64"), _number(bits["imag"], "f64"))
     return struct.unpack("<" + CODES[ty], bits.to_bytes(int(ty[1:]) // 8, "little"))[0]
 
 
@@ -93,10 +97,32 @@ def _value(value: Any, spec: dict) -> Any:
             _value(value.ravel().tolist(), {"element": ty, "kind": "vector"}),
         ]
     if spec["kind"] in {"vector", "slice", "bytes"}:
+        if ty == "py.Complex":
+            return [_value(v, {"element": ty, "kind": "scalar"}) for v in value]
         return [_bits(v, ty) for v in value] if ty in ("f32", "f64") else list(value)
+    if ty == "py.Complex" and value is not None:
+        return {"real": _bits(value.real, "f64"), "imag": _bits(value.imag, "f64")}
     if ty in ("f32", "f64") and value is not None:
         return _bits(value, ty)
     return value
+
+
+def _owned_array(np: Any, values: list, ty: str, shape: list, storage: int) -> Any:
+    """Vary physical storage while preserving the logical input of the Blood call."""
+    data = np.array(values, dtype=CODES[ty]).reshape(shape)
+    if storage in (4, 10):
+        data = data.astype(data.dtype.newbyteorder("S"))
+    if storage in (1, 10) and data.ndim:
+        data = data[..., ::-1].copy()[..., ::-1]
+    if storage in (3, 9):
+        data = data.T.copy().T
+    if storage == 5:
+        data.flags.writeable = False
+    if storage == 7:
+        unaligned = np.ndarray(shape, dtype=data.dtype, buffer=bytearray(data.nbytes + 1), offset=1)
+        unaligned[...] = data
+        data = unaligned
+    return data
 
 
 def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
@@ -108,6 +134,10 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
         return "\ud800"
     if probe == "f32-overflow":
         return 1e120
+    if probe == "complex-text":
+        return "1+2j"
+    if probe == "wrong-array-dtype":
+        return numpy.zeros(value.shape, dtype=("b" if ty == "u8" else "B"))
     if probe in ("underflow", "overflow"):
         bits = int(ty[1:]) - (ty[0] == "i")
         if probe == "underflow":
@@ -122,6 +152,8 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
     code: Any = CODES[ty]
     if probe == "unaligned":
         data = bytearray(value.nbytes + 1)
+        if ty == "py.Complex":
+            return numpy.ndarray(value.shape, dtype=code, buffer=data, offset=1)
         return memoryview(data)[1:].cast(code, shape=value.shape)
     if probe == "byte-swapped":
         return numpy.asarray(value).astype(numpy.dtype(CODES[ty]).newbyteorder("S"))
@@ -131,8 +163,12 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
         if probe.startswith("alias-"):
             return view
         # Include the trailing guard in a second view, offset by one element.
+        if ty == "py.Complex":
+            return numpy.ndarray(value.shape, dtype=code, buffer=raw, offset=32)
         return memoryview(raw)[2:].cast("B").cast(code, shape=value.shape)
     if probe == "wrong-dtype":
+        if ty == "py.Complex":
+            return numpy.zeros(value.shape, dtype="f8")
         wrong = {
             "b": "B",
             "B": "b",
@@ -167,6 +203,7 @@ class Wheel:
         probe = request.get("probe")
         positional, keywords = [], {}
         exports = []
+        owned = []
         dest = None
         output_index = request["output"]
         for i, p in enumerate(params):
@@ -174,16 +211,15 @@ class Wheel:
                 continue
             ty = p["element"]
             value = case[f"a{i}"]
-            if ty in ("f32", "f64") and value is not None:
+            if ty in ("f32", "f64", "py.Complex") and value is not None:
                 value = (
                     [_number(x, ty) for x in value]
                     if isinstance(value, list)
                     else _number(value, ty)
                 )
             if p["kind"] == "array":
-                value = self.numpy.array(value, dtype=("?" if ty == "bool" else CODES[ty])).reshape(
-                    case[f"s{i}"]
-                )
+                value = _owned_array(self.numpy, value, ty, case[f"s{i}"], case["storage"])
+                owned.append((i, value))
             elif p["kind"] == "bytes":
                 value = bytes(value)
             elif p["kind"] == "slice":
@@ -191,16 +227,20 @@ class Wheel:
                     continue
                 code = CODES[ty]
                 shape = case[f"s{i}"]
-                raw = array.array(code, [37, *value, 73])
                 view: Any
-                if self.numpy is not None and p["layout"] == "view":
+                if ty == "py.Complex":
+                    parts = [part for v in value for part in (v.real, v.imag)]
+                    raw = array.array("d", [37, 0, *parts, 73, 0])
+                else:
+                    raw = array.array(code, [37, *value, 73])
+                if ty == "py.Complex" or (self.numpy is not None and p["layout"] == "view"):
                     view = memoryview(
                         self.numpy.ndarray(
                             shape,
                             dtype=code,
                             buffer=raw,
-                            offset=(1 + case[f"o{i}"]) * raw.itemsize,
-                            strides=case[f"t{i}"],
+                            offset=(1 + case.get(f"o{i}", 0)) * self.numpy.dtype(code).itemsize,
+                            strides=case.get(f"t{i}"),
                         )
                     )
                 elif not value and len(shape) > 1:
@@ -258,16 +298,29 @@ class Wheel:
             response["value"] = _value(result, spec)
             if spec["kind"] == "array" and result is not None:
                 response["dtype"] = result.dtype.str[1:]
+                if not result.flags.c_contiguous or not result.dtype.isnative:
+                    response["problem"] = "py.Array result must have native, C-contiguous storage"
+                if any(self.numpy.shares_memory(result, source) for _, source in owned):
+                    response["problem"] = "py.Array result shares memory with an input"
+        for i, source in owned:
+            if _value(source, params[i]) != [case[f"s{i}"], case[f"a{i}"]]:
+                response["problem"] = f"owned array changed input {params[i]['name']}"
         mutations = []
         for i, raw, _view in exports:
             p = params[i]
-            if raw[0] != 37 or raw[-1] != 73:
+            storage = (
+                self.numpy.frombuffer(raw, dtype="D").tolist()
+                if p["element"] == "py.Complex"
+                else raw
+            )
+            if storage[0] != 37 or storage[-1] != 73:
                 response["problem"] = f"guard changed for {p['name']}"
-            if probe and _value(raw[1:-1], p) != case[f"a{i}"]:
+            contents = _value(storage[1:-1], p)
+            if probe and contents != case[f"a{i}"]:
                 response["problem"] = f"rejected input changed {p['name']}"
             if p["mode"] == "mut":
-                mutations.append(_value(raw[1:-1], p))
-            elif _value(raw[1:-1], p) != case[f"a{i}"]:
+                mutations.append(contents)
+            elif contents != case[f"a{i}"]:
                 response["problem"] = f"read-only data changed for {p['name']}"
         if "allocated" in response:
             mutations.append(response.pop("allocated"))

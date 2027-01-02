@@ -25,7 +25,7 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def _equal(spec: Value, a: Any, b: Any) -> bool:
-    if spec.element not in FLOATS or a is None or b is None:
+    if spec.element not in FLOATS | {"py.Complex"} or a is None or b is None:
         return _same(a, b)
     if spec.kind == "array":
         return a[0] == b[0] and _equal(Value("vector", spec.element), a[1], b[1])
@@ -33,6 +33,8 @@ def _equal(spec: Value, a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(
             _equal(Value("scalar", spec.element), x, y) for x, y in zip(a, b, strict=True)
         )
+    if spec.element == "py.Complex":
+        return all(_equal(Value("scalar", "f64"), a[k], b[k]) for k in ("real", "imag"))
     return a == b or (
         math.isnan(from_bits(a, spec.element)) and math.isnan(from_bits(b, spec.element))
     )
@@ -47,6 +49,8 @@ def _type(spec: Value, value: Any) -> str:
         return "int"
     if spec.element in FLOATS:
         return "float"
+    if spec.element == "py.Complex":
+        return "complex"
     return spec.element
 
 
@@ -192,13 +196,20 @@ def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
             if field not in err["attrs"] or not _same(value, actual):
                 return f"{name}.{field} expected {value!r}, got {actual!r}"
         return None
-    if err:
-        return f"unexpected {err['name']}({err['message']!r})"
     value = json.loads(reply[1])
     if b.result.kind == "array":
         value = list(map(json.loads, value))
+        shape, items = value
+        if math.prod(shape) != len(items):
+            return (
+                f"Blood returned an invalid py.Array. Shape {shape} requires {math.prod(shape)} "
+                f"elements but received {len(items)}. Use py.Array.new to validate the shape."
+            )
+    if err:
+        return f"unexpected {err['name']}({err['message']!r})"
+    if b.result.kind == "array":
         ty = b.result.element
-        dtype = "b1" if ty == "bool" else ty[0] + str(int(ty[1:]) // 8)
+        dtype = {"bool": "b1", "py.Complex": "c16"}.get(ty) or ty[0] + str(int(ty[1:]) // 8)
         if got["dtype"] != dtype:
             return f"expected array dtype {dtype}, got {got['dtype']}"
     if _type(b.result, value) != got["type"]:

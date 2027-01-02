@@ -15,6 +15,7 @@ from ..signatures import parse_signature
 INTS = {f"{prefix}{size}" for prefix in "iu" for size in (8, 16, 32, 64)}
 FLOATS = {"f32", "f64"}
 SCALARS = INTS | FLOATS | {"bool", "str"}
+VALUES = SCALARS | {"py.Complex"}
 STANDARD = {
     "std.Overflow",
     "std.DivByZero",
@@ -76,7 +77,11 @@ class Binding:
 
     @property
     def uses_numpy(self) -> bool:
-        return self.result.kind == "array" or any(a.kind == "array" for a in self.args)
+        # array.array lacks a complex buffer format on older Python versions.
+        return self.result.kind == "array" or any(
+            a.kind == "array" or (a.kind == "slice" and a.element == "py.Complex")
+            for a in self.args
+        )
 
     @property
     def buffers(self) -> bool:
@@ -85,13 +90,13 @@ class Binding:
 
 def _form(m: Module, index: int) -> Value:
     t = m.types[index]
-    if t.kind in SCALARS | {"()"}:
+    if t.kind in VALUES | {"()"}:
         return Value("scalar", t.kind)
     if t.kind == "bytes":
         return Value("bytes", "u8")
     if t.kind in ("Vec", "Option", "py.Array"):
         child = m.types[t.children[0]].kind
-        if child in SCALARS:
+        if child in VALUES:
             return Value({"Vec": "vector", "Option": "option", "py.Array": "array"}[t.kind], child)
     raise ValueError(f"unsupported {t.blood}")
 
@@ -131,7 +136,7 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
     raw = [q for q in decl.params if q.ty != "py.Layout"]
     for p, q in zip(fn.args, raw, strict=True):
         v = Value("slice", p.view) if p.view else _form(m, p.ty)
-        if v.element not in SCALARS:
+        if v.element not in VALUES:
             raise ValueError(f"unsupported input {v.element}")
         args.append(
             Argument(

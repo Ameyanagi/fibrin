@@ -18,6 +18,14 @@ def _encoded(value: Value, expr: str) -> str:
     if value.kind == "array":
         items = _encoded(Value("vector", value.element), expr + ".values")
         return f"encoded_pair(std.json.encode({expr}.shape), {items})"
+    if value.element == "py.Complex":
+        if value.kind in ("slice", "vector"):
+            return f"complex_vector_bits({expr})"
+        if value.kind == "option":
+            return (
+                f'match {expr} {{ .Some(v) => std.json.encode(complex_bits(v)), .None => "null" }}'
+            )
+        return f"std.json.encode(complex_bits({expr}))"
     if value.element in FLOATS:
         if value.kind in ("slice", "vector"):
             return f"bits{value.element[1:]}({expr})"
@@ -125,6 +133,14 @@ def _adapter(b: Binding, index: int) -> str:
         n = f"a{i}"
         ty = p.element
         var = f"c.{n}"
+        if p.element == "py.Complex":
+            ty = "ComplexBits"
+            if p.kind == "scalar":
+                var = f"from_complex_bits({var})"
+            elif p.kind == "option":
+                var = f"match {var} {{ .Some(v) => .Some(from_complex_bits(v)), .None => .None }}"
+            else:
+                var = f"complex_vector({var})"
         if p.element in FLOATS:
             ty = "u" + p.element[1:]
             if p.kind == "scalar":

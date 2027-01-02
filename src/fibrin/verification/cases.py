@@ -27,6 +27,11 @@ def from_bits(bits: int, ty: str) -> float:
 
 
 def _scalar(ty: str, draw: int) -> Any:
+    if ty == "py.Complex":
+        # Both components visit the IEEE boundaries, with distinct random
+        # components drawn from opposite halves of a tape word.
+        imag = (draw + 1) % 11 if draw < 11 else draw >> 32
+        return {"real": _scalar("f64", draw), "imag": _scalar("f64", imag)}
     if ty == "str":
         strings = ["", "a", "é", "東京", "ab\0cd", "🧶", "e\u0301", "𝄞\n", "ok", "bad"]
         return strings[draw] if draw < len(strings) else format(draw, "x")
@@ -100,7 +105,11 @@ def case(b: Binding, choices: list[int], numpy: bool) -> dict[str, Any]:
     words = iter(choices)
     shape_draw, flags = next(words, 0), next(words, 0)
     omitted = bool(flags & 1) and any(a.default or a.implicit_none for a in b.args)
-    data: dict[str, Any] = {"omit": omitted, "numpy": bool(flags & 1)}
+    data: dict[str, Any] = {
+        "omit": omitted,
+        "numpy": bool(flags & 1),
+        "storage": shape_draw % 12,
+    }
     for i, p in enumerate(b.args):
         if p.kind in ("scalar", "option"):
             draw = next(words, 0)
@@ -116,9 +125,13 @@ def case(b: Binding, choices: list[int], numpy: bool) -> dict[str, Any]:
             shape = data[f"s{b.fn.output_like}"]
         data[f"s{i}"] = shape
         values = [next(words, 0) for _ in range(6)]
-        data[f"a{i}"] = [_scalar(p.element, 0 if output else v) for v in values[: math.prod(shape)]]
+        if output:
+            zero = {"real": 0, "imag": 0} if p.element == "py.Complex" else 0
+            data[f"a{i}"] = [zero] * math.prod(shape)
+        else:
+            data[f"a{i}"] = [_scalar(p.element, v) for v in values[: math.prod(shape)]]
         if p.layout in ("layout", "view"):
-            size = int(p.element[1:]) // 8
+            size = 16 if p.element == "py.Complex" else int(p.element[1:]) // 8
             selector = shape_draw % 12 if p.layout == "view" else 0
             if not numpy and selector >= 9:
                 selector = 0
@@ -169,6 +182,12 @@ def conversion_checks(b: Binding, numpy: bool) -> Iterator[tuple[int, str, str]]
             yield i, "surrogate", "UnicodeEncodeError"
         if p.element == "f32":
             yield i, "f32-overflow", "OverflowError"
+        if p.element == "py.Complex":
+            yield i, "complex-text", "TypeError"
+    # Keep earlier conversion indices stable for saved replay tokens.
+    for i, p in enumerate(b.args):
+        if p.kind == "array":
+            yield i, "wrong-array-dtype", "TypeError"
 
 
 class Replay(NamedTuple):

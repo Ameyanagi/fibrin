@@ -67,6 +67,29 @@ priv fn floats64(values: [u64]) -> Vec<f64> {
     out
 }
 
+@derive(std.Json)
+priv struct ComplexBits { real: u64, imag: u64 }
+
+priv fn complex_bits(value: py.Complex) -> ComplexBits {
+    ComplexBits { real: value.real.to_bits(), imag: value.imag.to_bits() }
+}
+
+priv fn from_complex_bits(value: ComplexBits) -> py.Complex {
+    py.Complex { real: std.f64.from_bits(value.real), imag: std.f64.from_bits(value.imag) }
+}
+
+priv fn complex_vector(values: [ComplexBits]) -> Vec<py.Complex> {
+    let out: Vec<py.Complex> = []
+    for v in values { out.push(from_complex_bits(v)) }
+    out
+}
+
+priv fn complex_vector_bits(values: [py.Complex]) -> str {
+    let out: Vec<ComplexBits> = []
+    for v in values { out.push(complex_bits(v)) }
+    std.json.encode(out)
+}
+
 priv fn encoded_pair(first: str, second: str) -> str {
     let pair: Vec<str> = [first.clone(), second.clone()]
     std.json.encode(pair)

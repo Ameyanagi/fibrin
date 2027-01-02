@@ -122,6 +122,8 @@ def test_verify_mutations_shapes_views_and_rejections(capfd):
         "echo_u64",
         "echo_bool",
         "echo_f32",
+        "echo_complex",
+        "multiply_first",
         "divide",
         "byte_at",
         "dot",
@@ -135,9 +137,23 @@ def test_verify_mutations_shapes_views_and_rejections(capfd):
         assert f"{name} passed 24 cases" in out
     assert f"Verified {len(names)} bindings, 0 skipped" in out
     assert re.search(r"amplify_into passed .* 12 conversion checks", out)
+    assert re.search(r"echo_complex passed .* 1 conversion check\n", out)
+    assert re.search(r"multiply_first passed .* 6 conversion checks", out)
     # Scalar and 3-D inputs make materialize fail. Discarded internal outputs
     # are unobservable, but caller-supplied destinations still get compared.
     assert re.search(r"materialize passed 24 cases \([1-9]\d* exceptions\)", out)
+
+
+def test_unrepresentable_blood_result_identifies_the_source(capfd):
+    pytest.importorskip("numpy")
+    cmd = ["verify", str(FIXTURES / "arrays"), "--offline"]
+    assert main([*cmd, "--binding", "invalid"]) == 1
+    err = capfd.readouterr().err
+    assert "Blood returned an invalid py.Array" in err and "py.Array.new" in err
+    assert "Shape [5] requires 5 elements but received 1" in err
+    token = re.search("fb1_[a-zA-Z0-9_-]+", err)[0]
+    assert main([*cmd, "--replay", token]) == 1
+    assert "Shape [5]" in capfd.readouterr().err
 
 
 def test_wrong_stride_is_detected_and_replayable(tmp_path, monkeypatch, capfd):
@@ -221,6 +237,31 @@ def test_implicit_none_and_float_options(tmp_path, capfd):
     (root / "tests").rmdir()
     assert main(["verify", str(root), "--bindings", "--offline"]) == 0
     assert "optional passed 24 cases" in capfd.readouterr().out
+
+
+def test_complex_values_and_strided_buffers(tmp_path, capfd):
+    pytest.importorskip("numpy")
+    root = create(tmp_path / "complex_demo")
+    (root / "tests/test_add.py").unlink()
+    (root / "tests").rmdir()
+    (root / "src/lib.blood").write_text(
+        """
+pub fn maybe(x: Option<py.Complex>) -> Option<py.Complex> { x }
+pub fn vector(move x: Vec<py.Complex>) -> Vec<py.Complex> { x }
+
+/// @py(borrow, nd, nogil, out="dest", like="x")
+pub fn copy(x: [py.Complex], mut dest: [py.Complex]) {
+    for i in 0..x.len { dest[i] = x[i] }
+}
+
+/// @py(borrow, nogil)
+pub fn first(x: py.View<py.Complex>) -> py.Complex fails { py.Error } { x.get([0, 0])? }
+"""
+    )
+    assert main(["verify", str(root), "--bindings", "--offline"]) == 0
+    out = capfd.readouterr().out
+    assert "Verified 4 bindings, 0 skipped" in out
+    assert re.search(r"copy passed .* 12 conversion checks", out)
 
 
 def test_multiple_rich_failures_and_exact_floating_point_fields(tmp_path, capfd):
