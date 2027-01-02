@@ -67,6 +67,18 @@ def boundary(b: Binding, trial: int) -> list[int]:
 
 
 def _shape(param: Argument, selector: int, numpy: bool) -> list[int]:
+    if param.shape:
+        remaining = 4096 // math.prod(max(1, n) for n in param.shape)
+        result = []
+        for i, n in enumerate(param.shape):
+            if n == -1:
+                n = (2, 1, 0, 2, 3, 1, 1, 3, 2, 2, 2, 2)[(selector + i) % 12]
+                if not numpy and len(param.shape) > 1:
+                    n = max(1, n)
+                n = min(n, remaining)
+                remaining //= max(1, n)
+            result.append(n)
+        return result
     if param.layout or param.kind == "array":
         # memoryview.cast cannot build empty multidimensional views.
         empty = [0, 2] if numpy else [0]
@@ -176,11 +188,13 @@ def case(
             zero = {"real": 0, "imag": 0} if p.element == "py.Complex" else 0
             data[f"a{i}"] = [zero] * math.prod(shape)
         else:
-            data[f"a{i}"] = [_scalar(p.element, v) for v in values[: math.prod(shape)]]
+            data[f"a{i}"] = [
+                _scalar(p.element, values[j % len(values)]) for j in range(math.prod(shape))
+            ]
         if p.layout in ("layout", "view"):
             size = 16 if p.element == "py.Complex" else int(p.element[1:]) // 8
             selector = shape_draw % 12 if p.layout == "view" else 0
-            if not numpy and selector >= 9:
+            if (not numpy and selector >= 9) or len(shape) != 2 or not all(shape):
                 selector = 0
             data[f"t{i}"], data[f"o{i}"] = _layout(shape, size, selector)
             if selector == 10:
@@ -193,14 +207,18 @@ def case(
 
 def conversion_checks(b: Binding, numpy: bool) -> Iterator[tuple[int, str, str]]:
     """Inputs that must be rejected by Python conversion, before calling Blood."""
+    sample = case(b, [4, 0] + [1] * (width(b) - 2), numpy)
     for i, p in enumerate(b.args):
         if p.kind == "slice":
-            yield i, "wrong-dtype", "TypeError"
+            shape = sample[f"s{i}"]
+            size = math.prod(shape)
+            yield i, "unsupported-dtype" if b.fn.overload else "wrong-dtype", "TypeError"
             if p.element not in ("i8", "u8"):
-                yield i, "unaligned", "BufferError"
+                if size:
+                    yield i, "unaligned", "BufferError"
                 if numpy:
                     yield i, "byte-swapped", "BufferError"
-            if p.layout != "view":
+            if p.layout != "view" and size and shape[0] > 1:
                 yield i, "strided", "BufferError"
             if p.mode == "mut":
                 yield i, "readonly", "BufferError"
@@ -208,14 +226,22 @@ def conversion_checks(b: Binding, numpy: bool) -> Iterator[tuple[int, str, str]]
                 yield i, "wrong-shape", "ValueError"
             for j, q in enumerate(b.args[:i]):
                 if (
-                    q.kind == "slice"
+                    size
+                    and q.kind == "slice"
                     and p.element == q.element
                     and bool(p.layout) == bool(q.layout)
+                    and shape == sample[f"s{j}"]
                     and "mut" in (p.mode, q.mode)
                 ):
                     yield i, f"alias-{j}", "BufferError"
-                    yield i, f"overlap-{j}", "BufferError"
+                    if size > 1:
+                        yield i, f"overlap-{j}", "BufferError"
                     break
+            if p.shape:
+                yield i, "wrong-rank", "ValueError"
+                for axis, dimension in enumerate(p.shape):
+                    if dimension != -1:
+                        yield i, f"wrong-axis-{axis}", "ValueError"
             continue
         if p.kind not in ("scalar", "option"):
             continue

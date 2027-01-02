@@ -10,6 +10,7 @@ fn arg_kind(kind: str) -> str {
 
 fn emit_call(m: Module, i: u64, mut out: str) {
     let f = m.functions[i]
+    if f.overload && f.overloads.is_empty() { return }
     let params = if f.args.is_empty() { "NULL" } else { "args_$i" }
     let direct = 0u64
     if !f.args.is_empty() {
@@ -69,6 +70,7 @@ fn methods(m: Module, owner: i64, name: str, statics: bool, mut out: str) {
     for i in 0..m.functions.len() {
         let f = m.functions[i]
         if f.owner != owner || statics != (f.kind == "static") { continue }
+        if f.overload && f.overloads.is_empty() { continue }
         if f.ctor() || f.is_getter() || f.is_setter() || f.kind == "const" || f.kind == "init" { continue }
         let flags = if f.asyncio || (f.kind == "method" && f.name == "__call__") { "METH_VARARGS" }
             else { "METH_FASTCALL" }

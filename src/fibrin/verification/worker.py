@@ -159,9 +159,26 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
         return value.toreadonly()
     if probe == "strided":
         return value[::-1]
-    if probe == "wrong-shape":
-        return value[:-1]
     code: Any = CODES[ty]
+    if probe in ("wrong-shape", "wrong-rank") or probe.startswith("wrong-axis-"):
+        shape = [1, 1] if value.ndim == 1 else [1]
+        if probe.startswith("wrong-axis-"):
+            axis = int(probe.rsplit("-", 1)[1])
+            shape = [1] * value.ndim
+            if value.shape[axis] == 1:
+                shape[axis] = 2
+        if numpy is not None:
+            return numpy.zeros(shape, dtype=CODES[ty])
+        return (
+            memoryview(array.array(CODES[ty], [0] * math.prod(shape))).cast("B").cast(code, shape)
+        )
+    if probe == "unsupported-dtype":
+        # No numeric slice accepts a boolean buffer, including overload groups.
+        if numpy is not None:
+            return numpy.zeros(value.shape, dtype="?")
+        if not value.nbytes:
+            return memoryview(array.array("b" if ty == "u8" else "B"))
+        return memoryview(bytearray(math.prod(value.shape))).cast("?", list(value.shape))
     if probe == "unaligned":
         data = bytearray(value.nbytes + 1)
         if ty == "py.Complex":
@@ -179,6 +196,10 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
             return numpy.ndarray(value.shape, dtype=code, buffer=raw, offset=32)
         return memoryview(raw)[2:].cast("B").cast(code, shape=value.shape)
     if probe == "wrong-dtype":
+        if not value.nbytes:
+            if numpy is not None:
+                return numpy.zeros(value.shape, dtype="?")
+            return memoryview(array.array("b" if ty == "u8" else "B"))
         if ty == "py.Complex":
             return numpy.zeros(value.shape, dtype="f8")
         wrong = {

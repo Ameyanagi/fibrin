@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass
 
 from ..compiler import Build
 from ..errors import FibrinError
-from ..model import ExceptionDef, FailureShape, Function, Module
+from ..model import _ARRAY_DTYPES, ExceptionDef, FailureShape, Function, Module, dispatch_arg
 from ..signatures import RawParam, parse_signature
 from ..verify_config import Verification
 
@@ -41,6 +42,7 @@ class Argument(Value):
     default: bool
     implicit_none: bool
     layout: str
+    shape: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -60,16 +62,31 @@ class Binding:
     rich: bool
 
     @property
+    def label(self) -> str:
+        if self.fn.overload:
+            return f"{self.fn.name}[{_ARRAY_DTYPES[dispatch_arg(self.fn).view]}]"
+        return self.fn.name
+
+    @property
     def fingerprint(self) -> str:
         data = asdict(self)
         # Type indices and docs can change when an unrelated export is added.
         # The resolved types for this specific signature are already in data.
         fn = data["fn"]
+        for a in data["args"]:
+            del a["shape"]  # Present in fn.args for constrained bindings.
         del fn["doc"], fn["result"]
+        # Group positions are local to the build. Keep old, unshaped replay
+        # tokens valid while distinguishing the selected overload by its types.
+        del fn["overloads"]
+        if not fn["overload"]:
+            del fn["overload"]
         if fn["owner"] >= 0:
             del fn["owner"]
         for p in fn["args"]:
             del p["ty"]
+            if not p["shape"]:
+                del p["shape"]
         for failure in data["failures"].values():
             if exception := failure["exception"]:
                 del exception["doc"]
@@ -81,7 +98,7 @@ class Binding:
     def uses_numpy(self) -> bool:
         # array.array lacks a complex buffer format on older Python versions.
         return self.result.kind == "array" or any(
-            a.kind == "array" or (a.kind == "slice" and a.element == "py.Complex")
+            a.kind == "array" or (a.kind == "slice" and a.element == "py.Complex") or 0 in a.shape
             for a in self.args
         )
 
@@ -142,6 +159,8 @@ def binding_for(build: Build, m: Module, fn: Function) -> Binding:
         failures[failure] = Failure(failure, exception, shape)
     args = []
     for p, q in zip(fn.args, raw, strict=True):
+        if p.shape and math.prod(max(1, dim) for dim in p.shape) > 4096:
+            raise ValueError(f"fixed dimensions of {p.name} exceed the 4096-element fixture limit")
         v = Value("slice", p.view) if p.view else _form(m, p.ty)
         if v.element not in VALUES:
             raise ValueError(f"unsupported input {v.element}")
@@ -155,6 +174,7 @@ def binding_for(build: Build, m: Module, fn: Function) -> Binding:
                 bool(p.fallback and q.default),
                 bool(not q.default and p.fallback == ".None" and v.kind == "option"),
                 p.layout,
+                tuple(p.shape),
             )
         )
         if (
@@ -281,7 +301,8 @@ def plan(
         except ValueError as exc:
             if selected or fn.name in configured:
                 raise FibrinError(f"cannot verify {fn.name}: {exc}") from exc
-            skipped.append(f"{fn.name} ({exc})")
+            label = f"{fn.name}[{_ARRAY_DTYPES[dispatch_arg(fn).view]}]" if fn.overload else fn.name
+            skipped.append(f"{label} ({exc})")
             continue
         checks.append(binding)
     for owner, cls in enumerate(spec.classes):

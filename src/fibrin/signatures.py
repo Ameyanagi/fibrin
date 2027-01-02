@@ -81,6 +81,8 @@ def _directive_item(source: str) -> tuple[str, bool | str]:
     if value in ("true", "false"):
         return name, value == "true"
     literal = ast.literal_eval(value)
+    if name == "rank" and type(literal) is int:
+        return name, str(literal)
     if type(literal) not in (str, bool):
         raise ValueError
     return name, literal

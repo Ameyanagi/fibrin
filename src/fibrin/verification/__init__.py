@@ -113,7 +113,7 @@ class _Run:
         ):
             raise FibrinError("invalid binding conversion replay")
         self.check(saved.choices, saved.probe, replay=True)
-        print(f"Replayed {self.b.fn.name} successfully", flush=True)
+        print(f"Replayed {self.b.label} successfully", flush=True)
 
     def run(self, trials: int, seed: int) -> None:
         for trial in range(trials):
@@ -126,14 +126,12 @@ class _Run:
             )
             self.check(choices)
         if self.reference:
-            print(
-                f"  {self.b.fn.name} passed {_count(trials, 'Python reference case')}", flush=True
-            )
+            print(f"  {self.b.label} passed {_count(trials, 'Python reference case')}", flush=True)
             return
         for probe in range(len(self.probes)):
             self.check([4, 0] + [1] * (cases.width(self.b) - 2), probe)
         print(
-            f"  {self.b.fn.name} passed {_count(trials, 'case')} "
+            f"  {self.b.label} passed {_count(trials, 'case')} "
             f"({_count(self.errors, 'exception')}), {_count(len(self.probes), 'conversion check')}",
             flush=True,
         )
@@ -192,7 +190,7 @@ def verify_bindings(
         if not numpy:
             for binding in checks:
                 if binding.uses_numpy:
-                    skipped.append(f"{binding.fn.name} (needs NumPy)")
+                    skipped.append(f"{binding.label} (needs NumPy)")
             checks = [b for b in checks if not b.uses_numpy]
         if skipped:
             print(f"Bindings skipped {len(skipped)}: {', '.join(skipped)}", flush=True)

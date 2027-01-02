@@ -14,6 +14,60 @@ Choose the interface by who owns the data.
 
 Input conversion needs only a PEP 3118 buffer. It works with `array.array`, `memoryview` and NumPy without NumPy headers or a NumPy build-time dependency. Returning an array or calling `coerce_array` needs NumPy at runtime. Declare `dependencies = ["numpy>=1.26"]` in your project's `[project]` table when you use those APIs.
 
+## One name for multiple dtypes
+
+Use `overload` on **every** implementation to dispatch a borrowed module
+function by the first buffer's exact element type. This example accepts
+stereo float32 and float64 buffers.
+
+```rust
+/// @py(name="gain", overload, borrow, shape="*,2", nogil)
+pub fn gain32(mut x: [f32], by: f32) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// @py(name="gain", overload, borrow, shape="*,2", nogil)
+pub fn gain64(mut x: [f64], by: f64) {
+    for i in 0..x.len { x[i] *= by }
+}
+```
+
+```python
+import numpy as np
+from stereo import gain
+
+block = np.ones((480, 2), dtype=np.float32)
+gain(block, 0.5)
+assert block[0, 1] == 0.5
+```
+
+Fibrin binds the Python arguments once, converts scalar inputs and uses
+the same buffer export for selection and the call. Each implementation
+needs a distinct first buffer dtype. Names, parameter kinds, defaults,
+shape, access modes, layouts and output policy must agree. Scalar types
+must match or vary between `f32` and `f64`. Any additional buffers must
+match the selected implementation, including caller-supplied `out=`.
+Fibrin never converts an incompatible buffer to make an overload match.
+It checks native byte order, alignment, writable access and overlap.
+
+Use `shape="*,2"` for a variable number of rows with two columns, or
+`rank=2` for any matrix. A shape has 1–64 comma-separated dimensions.
+Each dimension is `*` or a nonnegative integer. These options also work
+on a single borrowed kernel. They constrain the first borrowed argument
+and imply multidimensional access for that argument. A mismatched shape
+raises `ValueError` before the kernel runs.
+
+The generated overloads name the precise NumPy dtypes, including the
+return dtype for allocated output. Other compatible PEP 3118 exporters
+work at runtime. The overload stubs focus on NumPy because the generic
+Python buffer protocol has no dtype parameter. Type checking still cannot
+prove contiguity, shape, aliasing or writability.
+
+Run `fibrin verify examples/stereo --binding gain` to exercise **both**
+specializations, shape failures and NumPy references in the
+[stereo example](../examples/stereo/README.md). To keep generated inputs
+bounded, fixed dimensions above a product of 4,096 require explicit tests.
+
 ## Owned values
 
 ```rust

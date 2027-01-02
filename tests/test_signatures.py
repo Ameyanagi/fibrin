@@ -340,3 +340,39 @@ def test_protocol_diagnostics(tmp_path, capsys, method, error):
     message = capsys.readouterr().err
     assert "Sample.__" in message and error in message
     assert "fibrin-gen-" not in message
+
+
+@pytest.mark.parametrize(
+    ("directive", "message"),
+    [
+        ("overload", "requires a borrowed"),
+        ('shape="*,2"', "require @py"),
+        ("borrow, rank=0", "rank must be"),
+        ("borrow, rank=65", "rank must be"),
+        ('borrow, shape="*,-2"', "nonnegative"),
+        ('borrow, rank=2, shape="2,2"', "rank already"),
+        ("borrow, overload", "at least two"),
+    ],
+)
+def test_invalid_dispatch_options(directive, message):
+    with pytest.raises(FibrinError, match=message):
+        interface(function("scale", "(mut x: [f32])", f"@py({directive})"))
+
+
+@pytest.mark.parametrize(
+    ("signature", "options", "message"),
+    [
+        ("(mut x: [f32], by: f64)", "overload", "duplicate"),
+        ("(mut x: [f64], by: f64)", "", "duplicate"),
+        ("(mut x: [f64], by: f64 = 0.5)", "overload", "defaults"),
+        ("(mut x: [f64], by: i32)", "overload", "scalar type"),
+        ("(x: [f64], by: f64)", "overload", "buffer access"),
+        ("(mut x: [f64], by: f64)", 'overload, shape="*,2"', "shape"),
+        ("(mut x: [f64])", "overload", "signature"),
+    ],
+)
+def test_reject_ambiguous_or_incompatible_overloads(signature, options, message):
+    first = function("gain32", "(mut x: [f32], by: f32)", '@py(name="gain", borrow, nd, overload)')
+    directive = '@py(name="gain", borrow, nd' + (f", {options}" if options else "") + ")"
+    with pytest.raises(FibrinError, match=message):
+        interface(first, function("gain64", signature, directive))

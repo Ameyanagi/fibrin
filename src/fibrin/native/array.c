@@ -14,6 +14,7 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
     }
     if (*fmt == '1') fmt++;
     if (strcmp(fmt, "Zd") == 0 && v->itemsize == 16) return "c16";
+    if (strcmp(fmt, "Zf") == 0 && v->itemsize == 8) return "c8";
     if (!*fmt || fmt[1]) return NULL;
     switch (*fmt) {
     case '?':
@@ -42,6 +43,8 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
         return v->itemsize == 8 ? "u8" : NULL;
     case 'f':
         return v->itemsize == 4 ? "f4" : NULL;
+    case 'e':
+        return v->itemsize == 2 ? "f2" : NULL;
     case 'd':
         return v->itemsize == 8 ? "f8" : NULL;
     }
@@ -49,6 +52,8 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
 }
 
 static const char *dtype_name(const char *code) {
+    if (!strcmp(code, "f2")) return "float16";
+    if (!strcmp(code, "c8")) return "complex64";
     const char *codes[] = {"i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f4", "f8", "c16", "b1"};
     const char *names[] = {"int8",   "int16",  "int32",   "int64",   "uint8",      "uint16",
                            "uint32", "uint64", "float32", "float64", "complex128", "bool"};
@@ -149,6 +154,48 @@ int fb_request(FbSpan *span, FbRef obj, bool write, const char *where) {
     span->writable = write;
     span->where = where;
     return span->view ? 0 : -1;
+}
+
+/* Dispatch reuses the live export. fb_lend still validates byte order,
+ * alignment, aliasing and strides after all Python callbacks have run. */
+const char *fb_span_dtype(const FbSpan *span) {
+    bool swap;
+    const char *code = item_type(span->view, &swap);
+    return code ? code : "";
+}
+
+FbRef fb_no_overload(const FbSpan *span, const char *expected) {
+    Py_buffer *v = span->view;
+    const char *code = fb_span_dtype(span);
+    PyObject *shape = dimensions(v->shape, v->ndim);
+    if (!shape) return 0;
+    PyObject *strides = v->strides ? dimensions(v->strides, v->ndim) : Py_NewRef(Py_None);
+    if (strides) {
+        PyErr_Format(PyExc_TypeError,
+                     "%s expected dtype %s, got %s (format '%s', shape=%R, strides=%R)",
+                     span->where, expected, *code ? dtype_name(code) : "an unsupported dtype",
+                     v->format ? v->format : "B", shape, strides);
+        Py_DECREF(strides);
+    }
+    Py_DECREF(shape);
+    return 0;
+}
+
+int fb_require_shape(const FbSpan *span, size_t rank, const int64_t *dims, const char *expected) {
+    Py_buffer *v = span->view;
+    if ((size_t)v->ndim == rank) {
+        size_t axis = 0;
+        while (axis < rank && (dims[axis] < 0 || dims[axis] == v->shape[axis]))
+            ++axis;
+        if (axis == rank) return 0;
+    }
+    PyObject *actual = dimensions(v->shape, v->ndim);
+    if (actual) {
+        PyErr_Format(PyExc_ValueError, "%s expected shape %s, got %R", span->where, expected,
+                     actual);
+        Py_DECREF(actual);
+    }
+    return -1;
 }
 
 bool fb_needs_output(size_t arg) {
