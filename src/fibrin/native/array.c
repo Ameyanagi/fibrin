@@ -13,8 +13,12 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
         fmt++;
     }
     if (*fmt == '1') fmt++;
-    if (strcmp(fmt, "Zd") == 0 && v->itemsize == 16) return "c16";
-    if (strcmp(fmt, "Zf") == 0 && v->itemsize == 8) return "c8";
+    if (*fmt == 'Z') {
+        if (!fmt[1] || fmt[2]) return NULL;
+        if (fmt[1] == 'd' && v->itemsize == 16) return "c16";
+        if (fmt[1] == 'f' && v->itemsize == 8) return "c8";
+        return NULL;
+    }
     if (!*fmt || fmt[1]) return NULL;
     switch (*fmt) {
     case '?':
@@ -52,11 +56,11 @@ static const char *item_type(const Py_buffer *v, bool *swap) {
 }
 
 static const char *dtype_name(const char *code) {
-    if (!strcmp(code, "f2")) return "float16";
-    if (!strcmp(code, "c8")) return "complex64";
-    const char *codes[] = {"i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f4", "f8", "c16", "b1"};
-    const char *names[] = {"int8",   "int16",  "int32",   "int64",   "uint8",      "uint16",
-                           "uint32", "uint64", "float32", "float64", "complex128", "bool"};
+    const char *codes[] = {"i1", "i2", "i4", "i8", "u1", "u2",  "u4",
+                           "u8", "f2", "f4", "f8", "c8", "c16", "b1"};
+    const char *names[] = {"int8",    "int16",     "int32",      "int64",   "uint8",
+                           "uint16",  "uint32",    "uint64",     "float16", "float32",
+                           "float64", "complex64", "complex128", "bool"};
     for (size_t i = 0; i < sizeof(codes) / sizeof(*codes); ++i)
         if (!strcmp(code, codes[i])) return names[i];
     return code;

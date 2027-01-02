@@ -11,6 +11,13 @@ import sys
 from pathlib import Path
 
 RUNNER = Path(__file__).with_name("run.py")
+SIZES = (16, 960, 1_000_000)
+DISPATCH = [(dtype, size) for dtype in ("f4", "f8") for size in SIZES]
+KERNELS = {f"{path}_{dtype}_{size}" for dtype, size in DISPATCH for path in ("direct", "dispatch")}
+KERNELS |= {f"{path}_f4_{size}" for path in ("convert", "numpy") for size in SIZES}
+SNAPSHOTS = {
+    f"{path}_{size}" for path in ("snapshot", "split") for size in (960, 96_000, 1_000_000)
+}
 BULK = {
     "input_20k",
     "roundtrip_20k",
@@ -28,6 +35,10 @@ MEMORY_LIMITS = {
     "objects_1m": 40,
     "pairs_1m": 52,
     "history_1m": 80,
+    "snapshot_1m": 16,
+    "split_1m": 4,
+    "dispatch_f4_1m": 2,
+    "dispatch_f8_1m": 4,
     "owned_1m": 36,
     "borrowed_1m": 4,
     "borrowed_nd_1m": 4,
@@ -85,7 +96,7 @@ def summarize(base: list[dict], head: list[dict]) -> tuple[str, list[str]]:
         return sample
 
     names = set(head[0]["median_ns"])
-    required = BULK | {"positional", "keyword", "borrowed_16", "strided_read"}
+    required = BULK | KERNELS | SNAPSHOTS | {"positional", "keyword", "borrowed_16", "strided_read"}
     if base:
         required.update(base[0]["median_ns"])
     if missing := required - names:
@@ -103,6 +114,20 @@ def summarize(base: list[dict], head: list[dict]) -> tuple[str, list[str]]:
             ratio = f"{factor:.2f}x"
         lines.append(
             f"| {name} | {baseline} | {statistics.median(current):,.1f} | {ratio} | {limit:.1f}x |"
+        )
+    lines += [
+        "",
+        "| Head kernel | Elements | Direct ns | Dispatch ns | Paired difference ns |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for dtype, size in DISPATCH:
+        direct = values(head, "median_ns", f"direct_{dtype}_{size}")
+        dispatched = values(head, "median_ns", f"dispatch_{dtype}_{size}")
+        delta = statistics.median(d - t for d, t in zip(dispatched, direct, strict=True))
+        precision = "float32" if dtype == "f4" else "float64"
+        lines.append(
+            f"| {precision} | {size:,} | {statistics.median(direct):,.1f} | "
+            f"{statistics.median(dispatched):,.1f} | {delta:+,.1f} |"
         )
     lines += ["", "| Peak growth | Head MiB | Limit MiB |", "| --- | ---: | ---: |"]
     for name, limit_mib in MEMORY_LIMITS.items():

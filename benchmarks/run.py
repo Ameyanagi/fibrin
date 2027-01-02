@@ -172,7 +172,21 @@ def peak_growth(case):
     import fibrin_bench as m
 
     obj = object()
-    if case in {"borrowed_nd_1m", "reuse_out_1m", "allocate_out_1m"}:
+    if case == "snapshot_1m":
+        combined = m.Clip(MILLION)
+        before = peak_mib()
+        assert combined.read_next() == 42 and combined.cursor == 1
+    elif case == "split_1m":
+        samples, cursor = m.Series(MILLION), m.Cursor(0)
+        before = peak_mib()
+        assert cursor.read_next(samples) == 42 and cursor.position == 1
+    elif case in {"dispatch_f4_1m", "dispatch_f8_1m"}:
+        import numpy as np
+
+        x = np.ones((MILLION // 2, 2), dtype=case.split("_")[1])
+        before = peak_mib()
+        assert m.gain(x, 2.0) is None and x[-1, 1] == 2.0
+    elif case in {"borrowed_nd_1m", "reuse_out_1m", "allocate_out_1m"}:
         import fibrin_arrays as a
         import numpy as np
 
@@ -261,6 +275,10 @@ def main():
             unpack(ARRAYS, args.arrays_wheel, root)
             cases += ["owned_1m", "borrowed_1m"]
         times = worker(root, "timings+arrays" if arrays else "timings")
+        if "snapshot_1000000" in times:
+            cases += ["snapshot_1m", "split_1m"]
+        if "dispatch_f4_1000000" in times:
+            cases += ["dispatch_f4_1m", "dispatch_f8_1m"]
         if "borrowed_nd_1m" in times:
             cases += ["borrowed_nd_1m", "reuse_out_1m", "allocate_out_1m"]
         memory = {case: worker(root, case) for case in cases}
