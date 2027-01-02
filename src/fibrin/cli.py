@@ -178,7 +178,12 @@ def parser() -> argparse.ArgumentParser:
             select.add_argument(
                 "--replay",
                 metavar="TOKEN",
-                help="replay a Blood test (bt1_) or binding mismatch (fb1_)",
+                help="replay a Blood test, binding token or saved .json case",
+            )
+            p.add_argument(
+                "--save-failure",
+                metavar="FILE.json",
+                help="save a minimized binding mismatch as data relative to the project",
             )
             select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
@@ -288,8 +293,16 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
         raise FibrinError("use --trials and --seed together only for --bindings")
     if opts.replay and opts.filters:
         raise FibrinError("--replay identifies one Blood test. Remove -k to replay it")
-    replay = opts.replay if opts.replay and opts.replay.startswith("fb1_") else None
+    from .verification import cases
+
+    replay = (
+        opts.replay
+        if opts.replay and (opts.replay.startswith(cases.PREFIXES) or opts.replay.endswith(".json"))
+        else None
+    )
     bindings = bool(opts.bindings or opts.bindings_named or replay)
+    if opts.save_failure and (not bindings or replay):
+        raise FibrinError("use --save-failure with --bindings or --binding NAME")
     if bindings and (opts.blood_only or opts.fuzz or opts.seeds or (opts.replay and not replay)):
         raise FibrinError("use --bindings with --seed, --trials or a Fibrin replay token")
     if replay and (opts.bindings_named or extra or opts.runner != "auto"):
@@ -329,10 +342,13 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
             opts.seed or 0,
             opts.trials if opts.trials is not None else 24,
             replay,
+            opts.save_failure,
         )
         if replay:
             return 0
-    return test_wheel(build.project, target, path, opts.runner, extra, allow_smoke=True)
+    return test_wheel(
+        build.project, target, path, opts.runner, extra, allow_smoke=True, checked_bindings=bindings
+    )
 
 
 def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:

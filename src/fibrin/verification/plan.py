@@ -162,16 +162,22 @@ def _binding(m: Module, fn: Function, signature: str) -> Binding:
 
 def plan(build: Build, spec: Module, selected: list[str]) -> tuple[list[Binding], list[str]]:
     wanted = set(selected)
+    configured = {conf.name for conf in build.project.verify}
+    missing = configured - {
+        fn.name for fn in spec.functions if fn.kind == "function" and fn.owner < 0
+    }
+    if missing:
+        raise FibrinError(f"unknown verification target {min(missing)!r} in [tool.fibrin.verify]")
     checks: list[Binding] = []
     skipped: list[str] = []
     for fn in spec.functions:
-        if fn.kind != "function" or fn.owner >= 0 or (selected and fn.name not in wanted):
+        if fn.kind != "function" or fn.owner >= 0 or (selected and fn.name not in selected):
             continue
         wanted.discard(fn.name)
         try:
             binding = _binding(spec, fn, build.outline[fn.symbol.replace("r#", "")]["sig"])
         except ValueError as exc:
-            if selected:
+            if selected or fn.name in configured:
                 raise FibrinError(f"cannot verify {fn.name}: {exc}") from exc
             skipped.append(f"{fn.name} ({exc})")
             continue

@@ -147,6 +147,7 @@ def test_wheel(
     extra: list[str],
     *,
     allow_smoke: bool = False,
+    checked_bindings: bool = False,
 ) -> int:
     tree = archive.parent / "installed"
     with zipfile.ZipFile(archive) as z:
@@ -161,7 +162,8 @@ def test_wheel(
         and runner == "auto"
         and not extra
         and not candidates
-        and not (root / "tests").is_dir()
+        # A binding suite may consist entirely of reference.py and saved cases.
+        and (checked_bindings or not (root / "tests").is_dir())
         and not _pytest_config(root)
     ):
         return 0

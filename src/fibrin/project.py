@@ -18,6 +18,7 @@ from .paths import files
 from .portability import validate_policy
 from .signatures import identifier
 from .toolchain import Target
+from .verify_config import Verification, settings
 
 TOOLCHAIN = "0.0.30"
 
@@ -74,6 +75,7 @@ class Project:
     rich_errors: bool = False
     test_runner: str = "auto"
     toolchain_source: str = "Fibrin default"
+    verify: tuple[Verification, ...] = ()
 
     @property
     def dist_name(self) -> str:
@@ -165,6 +167,7 @@ class Project:
             "explicit",
             "rich-errors",
             "test-runner",
+            "verify",
             "toolchain",
             "abi3",
             "gil-used",
@@ -238,6 +241,7 @@ class Project:
             _get(table, "rich-errors", False, bool),
             runner,
             source_name,
+            settings(root, table.get("verify", {})),
         )
 
 

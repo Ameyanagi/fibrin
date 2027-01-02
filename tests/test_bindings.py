@@ -52,6 +52,9 @@ def _break_adapter(monkeypatch, before, after):
 
 def test_dropped_argument_shrinks_and_replays(tmp_path, monkeypatch, capfd):
     root = create(tmp_path / "differential")
+    with (root / "pyproject.toml").open("a") as file:
+        file.write('\n[tool.fibrin.verify.add]\nreference = "tests/reference.py:sum_pair"\n')
+    (root / "tests/reference.py").write_text("def sum_pair(a, b): return a + b\n")
     command = ["verify", str(root), "--offline"]
     with monkeypatch.context() as bad:
         _break_adapter(bad, ".r#add(a0, a1)", ".r#add(a0, a0)")

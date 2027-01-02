@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import contextlib
 import ctypes
 import importlib
 import importlib.util
@@ -202,6 +203,9 @@ class Wheel:
         self.module = importlib.import_module(name)
         if not Path(self.module.__file__ or "").resolve().is_relative_to(Path(tree).resolve()):
             raise ImportError(f"{name} was loaded from outside the supplied wheel")
+        self._load_numpy(arrays)
+
+    def _load_numpy(self, arrays: str) -> None:
         self.numpy: Any = None
         if arrays and importlib.util.find_spec("numpy") is not None:
             self.numpy = importlib.import_module("numpy")
@@ -353,8 +357,32 @@ class Wheel:
         return response
 
 
+class Reference(Wheel):
+    """Construct fresh, identical inputs without importing the native wheel."""
+
+    def __init__(self, path: str, symbol: str, arrays: str):
+        self._load_numpy(arrays)
+        spec = importlib.util.spec_from_file_location("_fibrin_reference", path)
+        if not spec:
+            raise ImportError(f"cannot load {path}")
+        self.module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = self.module
+        sys.path.insert(0, str(Path(path).parent))
+        # Read the selected source even after rapid edits with identical file size.
+        exec(compile(Path(path).read_bytes(), path, "exec"), self.module.__dict__)
+        if not callable(getattr(self.module, symbol, None)):
+            raise TypeError(f"{path}:{symbol} is not callable")
+
+
 def main() -> None:
-    target = Oracle(sys.argv[2]) if sys.argv[1] == "oracle" else Wheel(*sys.argv[2:5])
+    target: Oracle | Wheel
+    with contextlib.redirect_stdout(sys.stderr):
+        if sys.argv[1] == "oracle":
+            target = Oracle(sys.argv[2])
+        elif sys.argv[1] == "reference":
+            target = Reference(*sys.argv[2:5])
+        else:
+            target = Wheel(*sys.argv[2:5])
     if sys.platform.startswith("linux"):
         import resource
 
@@ -369,7 +397,8 @@ def main() -> None:
     print("ready", flush=True)
     for line in sys.stdin:
         try:
-            reply = target(json.loads(line))
+            with contextlib.redirect_stdout(sys.stderr):
+                reply = target(json.loads(line))
             print(json.dumps({"data": reply}, allow_nan=False), flush=True)
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), flush=True)

@@ -43,6 +43,64 @@ By default, each function gets 24 cases. These interleave fixed boundaries with 
 
 On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
 
+## Compare a port with the original Python function
+
+When an algorithm changes, both the direct Blood call and the wheel can
+agree on the wrong answer. Keep the original Python code in a test file.
+In the [clock example](../examples/clock/README.md), `tests/reference.py`
+contains this function.
+
+```python
+def frame_to_ns(frame, fps=60):
+    return frame * 1_000_000_000 // fps
+```
+
+Name the exported Python function in the table header. Select an independent
+callable from a project-relative Python file and optionally limit each
+integer argument to an inclusive interval.
+
+```toml
+[tool.fibrin.verify.frame_to_ns]
+reference = "tests/reference.py:frame_to_ns"
+bounds = { frame = [0, 119], fps = [1, 240] }
+```
+
+```sh
+fibrin verify --binding frame_to_ns --seed 42 --save-failure tests/fibrin/clock.json
+```
+
+The direct Blood and wheel checks still exercise the original boundaries
+and invalid conversions. A second pass compares the wheel and direct Blood
+result with Python inside the configured bounds. Omitted defaults are also
+tested if they satisfy the bounds. Each callable receives independent
+inputs. The check compares exact values, types, exceptions and exposed
+fields, including mutable buffer contents. NumPy inputs are used for this
+pass when available. Return the same object when a caller supplies `out=`.
+
+The reference runs with the selected interpreter in a separate process,
+with its own directory available for imports. It has your normal user
+permissions. Only run trusted, deterministic references. Building a wheel
+does not import them. Use `include` for any additional test helpers needed
+in the source archive.
+
+Rounding to nearest instead of down produces a report like this one.
+
+```text
+reference mismatch in frame_to_ns(frame=1)
+Python reference  16666666
+Direct Blood      16666667
+Python wheel      16666667
+```
+
+Replay the printed `fr1_` token or run `fibrin verify --replay tests/fibrin/clock.json`.
+The optional `--save-failure` file must be new. Its path is relative to the
+extension project. Commit cases under `tests/fibrin/*.json` to run them
+before fresh cases in `--bindings` or a matching `--binding` run. A replay
+contains numeric choices and a signature fingerprint. The reference path,
+callable and bounds come from the current project configuration. A change
+to that contract invalidates the token, while a fix to either implementation
+can be checked against the original case.
+
 ## Test Fibrin itself
 
 The [error fixture](../tests/fixtures/errors/src/errors.blood) tests the same bindings from both languages. Its [property tests](../tests/fixtures/errors/src/errors_tests.blood) compare `fails` and `Result` and check the platform error numbers. A native [state model](../tests/fixtures/errors/src/handoff_tests.blood) checks that a saved kernel error can be taken exactly once, including after its slot is reused. The VM runs the portable properties. The in-memory filesystem and saved error slots require native execution.
