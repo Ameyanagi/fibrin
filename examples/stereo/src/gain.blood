@@ -1,0 +1,23 @@
+namespace stereo
+
+/// Scale stereo samples in place.
+/// @py(name="gain", overload, borrow, shape="*,2", nogil)
+pub fn gain32(mut x: [f32], by: f32) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// @py(name="gain", overload, borrow, shape="*,2", nogil)
+pub fn gain64(mut x: [f64], by: f64) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// Scale a block of samples into a separate two-dimensional buffer.
+/// @py(name="gain_into", overload, borrow, rank=2, nogil, out="dest", like="x")
+pub fn into32(x: [f32], by: f32, mut dest: [f32]) {
+    for i in 0..x.len { dest[i] = x[i] * by }
+}
+
+/// @py(name="gain_into", overload, borrow, rank=2, nogil, out="dest", like="x")
+pub fn into64(x: [f64], by: f64, mut dest: [f64]) {
+    for i in 0..x.len { dest[i] = x[i] * by }
+}

@@ -20,7 +20,7 @@ from .doctor import doctor
 from .embedding import embed, script_project
 from .errors import FibrinError
 from .project import Project, cache_dir
-from .scaffold import create
+from .scaffold import plan as scaffold
 from .testing import test_wheel
 from .toolchain import Target, run
 
@@ -46,16 +46,58 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="cmd", title="commands", required=True)
     clean = commands.add_parser("clean", help="clear this project's development build cache")
     clean.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    inspect = commands.add_parser(
+        "inspect", help="show the Python API, verification plan and copy costs"
+    )
+    inspect.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    api = commands.add_parser("api", help="check compatibility with an earlier Python API")
+    diff = api.add_subparsers(dest="action", required=True).add_parser(
+        "diff", help="compare API snapshots"
+    )
+    diff.add_argument("baseline", type=Path, help="JSON from fibrin inspect --json")
+    diff.add_argument(
+        "path", type=Path, nargs="?", default=Path.cwd(), help="project or second JSON snapshot"
+    )
+    diff.add_argument(
+        "--fail-on-new-skips",
+        action="store_true",
+        help="also fail when a binding newly skips verification",
+    )
+    for p in (inspect, diff):
+        p.add_argument("--json", action="store_true", help="write machine-readable JSON")
+        p.add_argument("--offline", action="store_true", help="disable Blood dependency downloads")
     for cmd, help_ in (("new", "create a project"), ("init", "initialize an existing directory")):
         p = commands.add_parser(cmd, help=help_)
         if cmd == "init":
             p.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+            p.add_argument(
+                "--native-dir",
+                type=Path,
+                help="companion directory in a Python project (default: native)",
+            )
         else:
             p.add_argument("path", type=Path)
+        p.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="show files, metadata and import path without writing",
+        )
         p.add_argument("--name", help="distribution name (defaults to the directory name)")
         p.add_argument(
             "--mixed", action="store_true", help="include a Python package around the native module"
         )
+
+    ci = commands.add_parser(
+        "generate-ci", help="generate a GitHub Actions workflow for an extension"
+    )
+    ci.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    location = ci.add_mutually_exclusive_group()
+    location.add_argument("-o", "--out", type=Path, help="write a new workflow file")
+    location.add_argument("--stdout", action="store_true", help="preview the workflow")
+    ci.add_argument(
+        "--publish", action="store_true", help="include an opt-in tagged release to PyPI"
+    )
+    ci.add_argument("--no-bindings", action="store_true", help="use explicit suites only")
 
     for cmd, help_ in (
         ("build", "build a wheel"),
@@ -133,7 +175,13 @@ def parser() -> argparse.ArgumentParser:
                 action="append",
                 default=[],
                 metavar="NAME",
-                help="verify this Python function (repeatable)",
+                help="verify this Python function or class (repeatable)",
+            )
+            p.add_argument(
+                "--fail-on-new-skips",
+                type=Path,
+                metavar="BASELINE.json",
+                help="check all binding eligibility against an API snapshot",
             )
             p.add_argument("--blood-only", action="store_true", help="skip wheel and Python tests")
             p.add_argument("--engine", choices=("auto", "native", "vm", "both"), default="auto")
@@ -156,7 +204,12 @@ def parser() -> argparse.ArgumentParser:
             select.add_argument(
                 "--replay",
                 metavar="TOKEN",
-                help="replay a Blood test (bt1_) or binding mismatch (fb1_)",
+                help="replay a Blood test, binding token or saved .json case",
+            )
+            p.add_argument(
+                "--save-failure",
+                metavar="FILE.json",
+                help="save a minimized binding mismatch as data relative to the project",
             )
             select.add_argument("--fuzz", metavar="N", help="search for N cases or Ns seconds")
         if cmd == "publish":
@@ -257,6 +310,13 @@ def _develop(target: Target, opts: argparse.Namespace, options: dict[str, bool])
 def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[str]) -> int:
     if opts.blood_only and (extra or opts.runner != "auto"):
         raise FibrinError("--blood-only cannot be combined with Python test options")
+    if opts.fail_on_new_skips:
+        if opts.replay or opts.bindings_named:
+            selection_flag = "--replay" if opts.replay else "--binding"
+            raise FibrinError(
+                f"--fail-on-new-skips requires the full verification plan. Remove {selection_flag}"
+            )
+        opts.bindings = True
     if opts.trials is not None and (
         opts.replay
         or opts.fuzz
@@ -266,14 +326,27 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
         raise FibrinError("use --trials and --seed together only for --bindings")
     if opts.replay and opts.filters:
         raise FibrinError("--replay identifies one Blood test. Remove -k to replay it")
-    replay = opts.replay if opts.replay and opts.replay.startswith("fb1_") else None
+    from .verification import cases
+
+    replay = (
+        opts.replay
+        if opts.replay and (opts.replay.startswith(cases.PREFIXES) or opts.replay.endswith(".json"))
+        else None
+    )
     bindings = bool(opts.bindings or opts.bindings_named or replay)
+    if opts.save_failure and (not bindings or replay):
+        raise FibrinError("use --save-failure with --bindings or --binding NAME")
     if bindings and (opts.blood_only or opts.fuzz or opts.seeds or (opts.replay and not replay)):
         raise FibrinError("use --bindings with --seed, --trials or a Fibrin replay token")
     if replay and (opts.bindings_named or extra or opts.runner != "auto"):
         raise FibrinError("a Fibrin replay selects one binding and does not run Python tests")
     spec = build.generate()
     build.blood("check")
+    if opts.fail_on_new_skips:
+        from .api_diff import check_coverage
+        from .contracts import contract
+
+        check_coverage(opts.fail_on_new_skips, contract(build, spec))
     print(f"Checked {spec.name} ({len(spec.functions)} bindings)", flush=True)
     selection = [arg for text in opts.filters for arg in ("-k", text)]
     for option in ("seed", "seeds", "trials", "replay", "fuzz"):
@@ -307,10 +380,14 @@ def _verify(build: Build, target: Target, opts: argparse.Namespace, extra: list[
             opts.seed or 0,
             opts.trials if opts.trials is not None else 24,
             replay,
+            opts.save_failure,
+            fail_on_new_skips=bool(opts.fail_on_new_skips),
         )
         if replay:
             return 0
-    return test_wheel(build.project, target, path, opts.runner, extra, allow_smoke=True)
+    return test_wheel(
+        build.project, target, path, opts.runner, extra, allow_smoke=True, checked_bindings=bindings
+    )
 
 
 def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
@@ -335,9 +412,51 @@ def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
 
 def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     cmd = opts.cmd
+    if cmd in ("inspect", "api"):
+        from . import api_diff, contracts
+
+        if cmd == "inspect":
+            data = contracts.inspect_project(opts.path, opts.offline)
+            print(
+                json.dumps(data, sort_keys=True, indent=2) if opts.json else contracts.render(data)
+            )
+            return 0
+        old = api_diff.read(opts.baseline)
+        current = (
+            api_diff.read(opts.path)
+            if opts.path.is_file() and opts.path.suffix == ".json"
+            else contracts.inspect_project(opts.path, opts.offline)
+        )
+        report = api_diff.compare(old, current, fail_on_new_skips=opts.fail_on_new_skips)
+        print(json.dumps(report, indent=2) if opts.json else api_diff.render(report))
+        return 0 if report["ok"] else 1
     if cmd in ("new", "init"):
-        dest = create(opts.path, name=opts.name, mixed=opts.mixed, init=cmd == "init")
-        print(f"Created {dest}\nRun 'fibrin verify' inside this directory.")
+        layout = scaffold(
+            opts.path,
+            name=opts.name,
+            mixed=opts.mixed,
+            init=cmd == "init",
+            native_dir=getattr(opts, "native_dir", None),
+        )
+        if opts.dry_run:
+            print(f"Would create {layout.path} (import {layout.module})")
+            for name in layout.files:
+                print(f"  {name}")
+            print(layout.files["pyproject.toml"], end="")
+        else:
+            dest = layout.write()
+            print(f"Created {dest}\nRun 'fibrin verify --bindings' inside this directory.")
+            print(f"Then run 'fibrin develop' and import {layout.module}.")
+        return 0
+    if cmd == "generate-ci":
+        from .ci import generate_ci
+
+        print(
+            generate_ci(
+                Project.load(opts.path), opts.out, opts.stdout, opts.publish, not opts.no_bindings
+            ),
+            end="",
+        )
         return 0
     if cmd == "sdist":
         project = Project.load(opts.path)

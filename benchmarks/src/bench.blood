@@ -55,3 +55,41 @@ pub fn History.last(h: History) -> py.Object fails { py.Error } {
 pub fn last_pair(a: History, b: History) -> (py.Object, py.Object) fails { py.Error } {
     (a.last()?, b.last()?)
 }
+
+// Direct and dtype-dispatched entry points share the same two implementations.
+/// @py(borrow, nd, nogil)
+pub fn gain32(mut x: [f32], by: f32) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// @py(borrow, nd, nogil)
+pub fn gain64(mut x: [f64], by: f64) {
+    for i in 0..x.len { x[i] *= by }
+}
+
+/// @py(name="gain", overload, borrow, nd, nogil)
+pub fn dispatch32(mut x: [f32], by: f32) { gain32(mut x, by) }
+
+/// @py(name="gain", overload, borrow, nd, nogil)
+pub fn dispatch64(mut x: [f64], by: f64) { gain64(mut x, by) }
+
+// Isolate the cost of preserving a receiver snapshot on a tiny update.
+pub struct Clip { priv values: Vec<i64>, cursor: u64 }
+
+pub fn Clip.new(n: u64) -> Clip { Clip { values: Vec.filled<i64>(n, 42), cursor: 0 } }
+
+pub fn Clip.read_next(mut c: Clip) -> i64 {
+    if c.cursor >= c.values.len() { c.cursor = 0 }
+    let value = c.values[c.cursor]
+    c.cursor += 1
+    value
+}
+
+pub struct Cursor { position: u64 }
+
+pub fn Cursor.read_next(mut c: Cursor, series: Series) -> i64 {
+    if c.position >= series.values.len() { c.position = 0 }
+    let value = series.values[c.position]
+    c.position += 1
+    value
+}

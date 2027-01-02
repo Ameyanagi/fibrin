@@ -1,0 +1,17 @@
+[build-system]
+requires = ["fibrin==0.2.0a1"]
+build-backend = "fibrin.backend"
+
+[project]
+name = "clockdemo"
+version = "0.1.0"
+description = "Verify a port of a Python frame clock"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.fibrin]
+toolchain = "0.0.30"
+
+[tool.fibrin.verify.frame_to_ns]
+reference = "tests/reference.py:frame_to_ns"
+bounds = { frame = [0, 119], fps = [1, 240] }

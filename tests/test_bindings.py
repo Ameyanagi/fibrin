@@ -52,6 +52,9 @@ def _break_adapter(monkeypatch, before, after):
 
 def test_dropped_argument_shrinks_and_replays(tmp_path, monkeypatch, capfd):
     root = create(tmp_path / "differential")
+    with (root / "pyproject.toml").open("a") as file:
+        file.write('\n[tool.fibrin.verify.add]\nreference = "tests/reference.py:sum_pair"\n')
+    (root / "tests/reference.py").write_text("def sum_pair(a, b): return a + b\n")
     command = ["verify", str(root), "--offline"]
     with monkeypatch.context() as bad:
         _break_adapter(bad, ".r#add(a0, a1)", ".r#add(a0, a0)")
@@ -343,3 +346,33 @@ pub fn copy(values: Vec<f64>) -> Vec<f64> { values.clone() }
     )
     assert main(["verify", str(root), "--bindings", "--offline"]) == 0
     assert "Verified 4 bindings, 0 skipped" in capfd.readouterr().out
+
+
+def test_missing_numpy_cannot_silently_weaken_requested_verification(tmp_path, capfd):
+    env = tmp_path / "without_numpy"
+    venv.EnvBuilder(with_pip=False).create(env)
+    python = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    root = create(tmp_path / "strict_arrays")
+    (root / "tests/test_add.py").unlink()
+    (root / "tests").rmdir()
+    (root / "src/lib.blood").write_text(
+        "pub fn count(x: i64) -> i64 { x }\n"
+        "pub fn keep(move x: py.Array<f64>) -> py.Array<f64> { x }\n"
+    )
+    baseline = tmp_path / "api.json"
+    assert main(["inspect", str(root), "--offline", "--json"]) == 0
+    baseline.write_text(capfd.readouterr().out)
+    cmd = ["verify", str(root), "--offline", "-i", str(python)]
+    assert main([*cmd, "--bindings"]) == 0
+    assert "keep (needs NumPy)" in capfd.readouterr().out
+    assert main([*cmd, "--fail-on-new-skips", str(baseline)]) == 1
+    assert "cannot verify keep: install NumPy" in capfd.readouterr().err
+    for selection in (["--binding", "count"], ["--replay", "token"]):
+        assert main([*cmd, "--fail-on-new-skips", str(baseline), *selection]) == 1
+        error = capfd.readouterr().err
+        assert "full verification plan" in error and selection[0] in error
+    (root / "ref.py").write_text("def keep(x): return x.copy()\n")
+    with (root / "pyproject.toml").open("a") as file:
+        file.write('\n[tool.fibrin.verify.keep]\nreference = "ref.py:keep"\n')
+    assert main([*cmd, "--bindings"]) == 1
+    assert "cannot verify keep: install NumPy" in capfd.readouterr().err

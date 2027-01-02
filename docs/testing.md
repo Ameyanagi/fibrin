@@ -2,6 +2,10 @@
 
 ## Verify your extension
 
+Run [`fibrin inspect`](inspection.md) to preview which functions, array
+formats and classes support generated checks. Use
+`fibrin verify --fail-on-new-skips api.json` to guard that list in CI.
+
 `fibrin verify` checks the generated bindings and stub syntax, runs the project's Blood tests, and builds a wheel from the same staged sources. It imports the native module from the unpacked wheel in an isolated interpreter before running Python tests. Projects without a Python suite get this import check too. With no Blood tests, the default command reports that and proceeds to the wheel. Selecting specific tests, an engine or `--blood-only` requires matching Blood tests.
 
 ```sh
@@ -39,9 +43,112 @@ By default, each function gets 24 cases. These interleave fixed boundaries with 
 - For a supported `fails` or `Result` error, Fibrin compares the Python exception type, message and declared public fields with the direct Blood failure. This includes rich failures with multiple concrete types and the platform-specific exception, error number and filename for `std.sys.IoError` and `std.os.Errno`.
 - Borrowed slices exercise writable storage, guards, defaults, wrong dtypes, misalignment, readonly exports, overlap and buffer release on success and failure. Fibrin checks the shape and identity of a supplied output and compares any changes to it, even on failure.
 - Install NumPy to check complex buffers, automatic allocation for `out=` and owned `py.Array` values. The generated inputs include transposed, reversed, broadcast and byte-swapped layouts. For an owned array, Fibrin checks that the caller's input stays unchanged and the result has independent, native-endian, C-contiguous storage. If the Blood function returns a shape that disagrees with the number of elements, the diagnostic includes both counts.
-- Classes, async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests.
+- Async calls, service requirements, callbacks, preconditions, variadic arguments, opaque failures and unsupported type combinations still need explicit tests. Classes require opt-in.
 
 On a mismatch, Blood's `std.tape.ShrinkCursor` tries up to 128 reductions. Fibrin prints the failing call, difference and a `fibrin verify --replay fb1_…` command. Run it in the same project, or add the project path. A replay runs just that case, including after you fix the adapter. It checks the function signature and uses numeric choices from the token. Run the full suite again after the replay passes.
+
+## Compare a port with the original Python function
+
+When an algorithm changes, both the direct Blood call and the wheel can
+agree on the wrong answer. Keep the original Python code in a test file.
+In the [clock example](../examples/clock/README.md), `tests/reference.py`
+contains this function.
+
+```python
+def frame_to_ns(frame, fps=60):
+    return frame * 1_000_000_000 // fps
+```
+
+Name the exported Python function in the table header. Select an independent
+callable from a project-relative Python file and optionally limit each
+integer argument to an inclusive interval.
+
+```toml
+[tool.fibrin.verify.frame_to_ns]
+reference = "tests/reference.py:frame_to_ns"
+bounds = { frame = [0, 119], fps = [1, 240] }
+```
+
+```sh
+fibrin verify --binding frame_to_ns --seed 42 --save-failure tests/fibrin/clock.json
+```
+
+The direct Blood and wheel checks still exercise the original boundaries
+and invalid conversions. A second pass compares the wheel and direct Blood
+result with Python inside the configured bounds. Omitted defaults are also
+tested if they satisfy the bounds. Each callable receives independent
+inputs. The check compares exact values, types, exceptions and exposed
+fields, including mutable buffer contents. NumPy inputs are used for this
+pass when available. Return the same object when a caller supplies `out=`.
+
+The reference runs with the selected interpreter in a separate process,
+with its own directory available for imports. It has your normal user
+permissions. Only run trusted, deterministic references. Building a wheel
+does not import them. Use `include` for any additional test helpers needed
+in the source archive.
+
+Rounding to nearest instead of down produces a report like this one.
+
+```text
+reference mismatch in frame_to_ns(frame=1)
+Python reference  16666666
+Direct Blood      16666667
+Python wheel      16666667
+```
+
+Replay the printed `fr1_` token or run `fibrin verify --replay tests/fibrin/clock.json`.
+The optional `--save-failure` file must be new. Its path is relative to the
+extension project. Commit cases under `tests/fibrin/*.json` to run them
+before fresh cases in `--bindings` or a matching `--binding` run. A replay
+contains numeric choices and a signature fingerprint. The reference path,
+callable and bounds come from the current project configuration. A change
+to that contract invalidates the token, while a fix to either implementation
+can be checked against the original case.
+
+## Check a sequence of class methods
+
+Start with a class by name. This exercises construction, default arguments,
+method results and changes to public fields.
+
+```sh
+fibrin verify examples/hello --binding Counter --seed 42
+```
+
+To include the class in `--bindings` runs, add a table to `pyproject.toml`.
+Choose the methods that are safe to invoke in arbitrary order. Without a
+method list, Fibrin selects all ordinary instance methods and rejects an
+unsupported one.
+
+```toml
+[tool.fibrin.verify.Counter]
+methods = ["increment"]
+steps = 6
+```
+
+Each trial starts with a fresh object. After each call Fibrin compares its
+result and all public data fields against a direct Blood execution of the
+sequence so far. A declared failure commits the receiver's changes. A trap
+must preserve its previous state. The next method sees that same object.
+A constructor failure is checked and ends the current sequence.
+For iterators, `.None` from `__next__` must raise Python's `StopIteration`.
+An in-place operator such as `__iadd__` with a Blood unit result must
+return the original Python object.
+
+Add `reference = "tests/reference.py:Counter"` to check an independent
+Python class with the same constructor, methods, exception fields and
+observable state. A mismatch prints the reduced sequence and an `fs1_`
+token. Use `--save-failure` and `--replay` just as for a function.
+If you save a case under `tests/fibrin/` with `--binding Counter`, the full
+suite replays that case even without a class table. Add the table to generate
+fresh sequences on every run.
+
+The default is six steps per trial. Choose 1–16 steps within the 146-draw
+replay limit. Keep sequences short for expensive methods because the Blood
+side reconstructs the committed state on each step. Classes need a public
+constructor, one or more readable data fields and service-free methods.
+Scalars, simple options, bytes and vectors are supported. Use separate
+tests for array arguments, property setters, callbacks, private invariants
+and concurrency.
 
 ## Test Fibrin itself
 

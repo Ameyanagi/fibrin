@@ -53,9 +53,13 @@ jobs:
           python -I -c 'import fibrin, os; assert "v" + fibrin.__version__ == os.environ["GITHUB_REF_NAME"]'
           fibrin new consumer
           fibrin verify consumer --bindings --offline
-          fibrin build consumer --validate --release --offline
-          python -m pip install consumer/dist/*.whl
-          python -I -c 'import consumer; assert consumer.add(19, 23) == 42'
+          fibrin build consumer --validate --release --offline --sdist
+          # Exercise the exact candidate as a PEP 517 build requirement before publication.
+          PIP_FIND_LINKS="$GITHUB_WORKSPACE/dist" python -m pip wheel --no-deps \
+            --no-cache-dir consumer/dist/*.tar.gz --wheel-dir rebuilt
+          python -m venv runtime
+          runtime/bin/python -m pip install --no-index rebuilt/*.whl
+          runtime/bin/python -I -c 'import consumer; assert consumer.add(19, 23) == 42'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fibrin-release

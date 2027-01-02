@@ -80,7 +80,7 @@ priv fn param_hint(m: Module, p: Param, s: StubNames) -> str {
 
 // CPython hides the bound argument in inspect.signature. The same argument
 // remains explicit in a .pyi method. In either output '/' and '*' are tokens.
-priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames {}, supplied: bool = false) -> str {
+priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames {}, supplied: bool = false, dtype: str = "") -> str {
     let out = ""
     let implicit = if typed {
         if f.ctor() || f.instance_method() { "self" }
@@ -114,7 +114,12 @@ priv fn parameters(m: Module, f: Function, typed: bool, s: StubNames = StubNames
         let value = "$prefix${p.name}"
         if typed {
             let eq = f.kind == "method" && (f.name == "__eq__" || f.name == "__ne__")
-            if f.output_like >= 0 && p.name == "out" {
+            if f.overload && !p.view.is_empty() {
+                let hint = if f.output_like >= 0 && p.name == "out" && !supplied { "None" }
+                    else if !dtype.is_empty() { "${s.ref("_npt")}.NDArray[$dtype]" }
+                    else { "${s.ref("_npt")}.NDArray[${s.ref("_np")}.${element_name(p.view)}]" }
+                value.push(": $hint")
+            } else if f.output_like >= 0 && p.name == "out" {
                 let output = if supplied { s.ref("_Output") } else { "None" }
                 value.push(": $output")
             } else if eq || (f.kind == "method" && f.name == "__exit__" && m.types[p.ty].kind == "py.Object") {
@@ -142,6 +147,18 @@ fn method_doc(m: Module, f: Function) -> str {
     c_string("$name(${parameters(m, f, false)})\n--\n\n$doc")
 }
 
+// Older NumPy stubs model precision with related generic classes. Tie
+// all buffers to one constrained dtype instead of overlapping return types.
+priv fn same_dtype(m: Module, f: Function) -> bool {
+    if f.output_like < 0 || f.overloads.is_empty() { return false }
+    for index in f.overloads {
+        let args = m.functions[index].args
+        let dtype = args[args.len() - 1].view
+        for p in args { if !p.view.is_empty() && p.view != dtype { return false } }
+    }
+    true
+}
+
 priv fn stub_fn(m: Module, f: Function, s: StubNames, mut out: str) {
     let pad = if f.owner < 0 { "" } else { "    " }
     let hint = type_hint(m, f.result, s, false)
@@ -155,13 +172,20 @@ priv fn stub_fn(m: Module, f: Function, s: StubNames, mut out: str) {
     }
     if f.output_like >= 0 {
         let dest = f.args[f.args.len() - 1]
-        let element = if dest.view == "py.Complex" { "complex128" }
-            else if dest.view.starts_with("i") { "int${dest.view[1..]}" }
-            else if dest.view.starts_with("u") { "uint${dest.view[1..]}" }
-            else { "float${dest.view[1..]}" }
+        let element = element_name(dest.view)
+        let dtype = if same_dtype(m, f) { s.ref("_DType_${f.name}") } else { "" }
+        if !dtype.is_empty() {
+            let types = ""
+            for i in f.overloads {
+                let ty = m.functions[i].args[f.args.len() - 1].view
+                append_arg(mut types, "${s.ref("_np")}.${element_name(ty)}")
+            }
+            out.push("$dtype = ${s.ref("TypeVar")}(\"$dtype\", $types)\n")
+        }
         for supplied in [false, true] {
-            let signature = parameters(m, f, true, s, supplied)
-            let result = if supplied { s.ref("_Output") }
+            let signature = parameters(m, f, true, s, supplied, dtype)
+            let result = if supplied && !f.overload { s.ref("_Output") }
+                else if !dtype.is_empty() { "${s.ref("_npt")}.NDArray[$dtype]" }
                 else { "${s.ref("_npt")}.NDArray[${s.ref("_np")}.$element]" }
             out.push("$pad@${s.ref("overload")}\n")
             if f.kind == "static" { out.push("$pad@${s.ref("staticmethod")}\n") }
@@ -169,6 +193,7 @@ priv fn stub_fn(m: Module, f: Function, s: StubNames, mut out: str) {
         }
         return
     }
+    if f.overload { out.push("$pad@${s.ref("overload")}\n") }
     if f.kind == "static" { out.push("$pad@${s.ref("staticmethod")}\n") }
     if f.kind == "classmethod" { out.push("$pad@${s.ref("classmethod")}\n") }
     if f.is_getter() { out.push("$pad@${s.ref("property")}\n") }
@@ -270,6 +295,8 @@ priv fn stub_imports(m: Module, s: StubNames, mut out: str) {
     let buffers = false
     let collections = false
     let outputs = false
+    let overloaded = false
+    let shared_dtype = false
     let any_type = false
     let self_type = false
     let sealed = false
@@ -283,8 +310,10 @@ priv fn stub_imports(m: Module, s: StubNames, mut out: str) {
         if m.find(i, "__next__").is_some() && m.find(i, "__iter__").is_none() { self_type = true }
     }
     for f in m.functions {
-        if f.borrow { buffers = true }
-        if f.output_like >= 0 { outputs = true; arrays = true }
+        if f.overload { overloaded = true; arrays = true }
+        else if f.borrow { buffers = true }
+        if same_dtype(m, f) { shared_dtype = true }
+        if f.output_like >= 0 && !f.overload { outputs = true; arrays = true }
         if f.inplace() && m.types[f.result].kind == "()" { self_type = true }
         if f.receiver == "record" && f.name == "__replace__" { self_type = true }
         if f.receiver == "record" && f.name == "__getnewargs_ex__" { any_type = true }
@@ -323,9 +352,9 @@ priv fn stub_imports(m: Module, s: StubNames, mut out: str) {
     append_arg(mut typing, s.binding("Final"))
     if self_type { append_arg(mut typing, s.binding("Self")) }
     if buffers && arrays { append_arg(mut typing, s.binding("TypeAlias")) }
-    if outputs { append_arg(mut typing, s.binding("TypeVar")) }
+    if outputs || shared_dtype { append_arg(mut typing, s.binding("TypeVar")) }
     if sealed { append_arg(mut typing, s.binding("final")) }
-    if outputs { append_arg(mut typing, s.binding("overload")) }
+    if outputs || overloaded { append_arg(mut typing, s.binding("overload")) }
     out.push("from typing import $typing\n")
     if arrays { out.push("\nimport numpy as ${s.ref("_np")}\nimport numpy.typing as ${s.ref("_npt")}\n") }
     if buffers {
@@ -362,6 +391,11 @@ fn stub(m: Module) -> str {
     for i in 0..m.classes.len() {
         if m.classes[i].parent < 0 { stub_class(m, i, s, mut out) }
     }
-    for f in m.functions { if f.owner < 0 { stub_fn(m, f, s, mut out) } }
+    for f in m.functions {
+        if f.owner >= 0 { continue }
+        if f.overload && !same_dtype(m, f) {
+            for index in f.overloads { stub_fn(m, m.functions[index], s, mut out) }
+        } else { stub_fn(m, f, s, mut out) }
+    }
     out
 }

@@ -51,6 +51,7 @@ class Param:
     display: str
     view: str = ""
     layout: str = ""
+    shape: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -72,6 +73,28 @@ class Function:
     output_like: int = -1
     services: list[str] = field(default_factory=list)
     providers: list[str] = field(default_factory=list)
+    overload: bool = False
+    overloads: list[int] = field(default_factory=list)
+
+    @property
+    def inplace(self) -> bool:
+        # Mirror the numeric slot names in generator/src/protocols.blood.
+        return self.kind == "method" and self.name in {
+            "__iadd__",
+            "__isub__",
+            "__imul__",
+            "__imatmul__",
+            "__itruediv__",
+            "__ifloordiv__",
+            "__imod__",
+            "__idivmod__",
+            "__ilshift__",
+            "__irshift__",
+            "__iand__",
+            "__ior__",
+            "__ixor__",
+            "__ipow__",
+        }
 
 
 @dataclass
@@ -373,6 +396,65 @@ def resolve_services(
     return services, providers
 
 
+def _shape(opts: dict) -> list[int]:
+    if "rank" in opts and "shape" in opts:
+        raise FibrinError("shape specifies the rank already")
+    if "rank" in opts:
+        rank = opts["rank"]
+        if not re.fullmatch(r"[1-9][0-9]?", rank) or int(rank) > 64:
+            raise FibrinError("rank must be an integer from 1 to 64")
+        return [-1] * int(rank)
+    if "shape" not in opts:
+        return []
+    dims = []
+    for token in opts["shape"].split(","):
+        token = token.strip()
+        if token == "*":
+            dims.append(-1)
+        elif re.fullmatch(r"[0-9]{1,18}", token):
+            dims.append(int(token))
+        else:
+            raise FibrinError('use nonnegative dimensions or * in shape, for example shape="*,2"')
+    if len(dims) > 64:
+        raise FibrinError("shape supports up to 64 dimensions")
+    return dims
+
+
+def dispatch_arg(fn: Function) -> Param:
+    return next(p for p in fn.args if p.view)
+
+
+def _check_overload(m: Module, indices: list[int], fn: Function) -> None:
+    """A single binder and one export must suffice to select a unique implementation."""
+    first = m.functions[indices[0]]
+    key = dispatch_arg(fn)
+    if any(dispatch_arg(m.functions[i]).view == key.view for i in indices):
+        raise FibrinError(f"duplicate {fn.name} overload for {key.view} on the first buffer")
+    if first.output_like != fn.output_like or len(first.args) != len(fn.args):
+        raise FibrinError(f"{fn.name} overloads must have the same Python signature and out policy")
+    for a, b in zip(first.args, fn.args, strict=True):
+        if (a.name, a.kind, a.mode, a.layout, a.display, bool(a.view), a.shape) != (
+            b.name,
+            b.kind,
+            b.mode,
+            b.layout,
+            b.display,
+            bool(b.view),
+            b.shape,
+        ) or (a.display == "..." and a.fallback != b.fallback):
+            raise FibrinError(
+                f"{fn.name} overloads must agree on {a.name}, defaults, shape and buffer access"
+            )
+        if (
+            not a.view
+            and a.ty != b.ty
+            and {m.types[a.ty].blood, m.types[b.ty].blood} != {"f32", "f64"}
+        ):
+            raise FibrinError(
+                f"{fn.name} overloads need the same scalar type or f32/f64 for {a.name}"
+            )
+
+
 class Interface:
     def __init__(
         self,
@@ -391,6 +473,7 @@ class Interface:
         self.private_types: dict[str, list[HiddenVariant]] = {}
         self.declarations: dict[str, dict] = {}
         self.names: set[tuple[int, str]] = {(-1, "__version__")}
+        self.overloads: dict[str, list[int]] = {}
         self.properties: dict[tuple[int, str], set[str]] = {}
         self.init = False
 
@@ -963,8 +1046,8 @@ class Interface:
     def add_function(self, item: dict, doc: str, opts: dict) -> None:
         validate_options(
             opts,
-            "nogil asyncio kw_only init constructor staticmethod classmethod show_error borrow nd",
-            "signature error out like",
+            "nogil asyncio kw_only init constructor staticmethod classmethod show_error borrow nd overload",
+            "signature error out like shape rank",
             "getter setter",
         )
         path = item["name"].removeprefix(self.mod.namespace + ".").split(".")
@@ -1071,6 +1154,10 @@ class Interface:
             raise FibrinError("asyncio requires a regular function or method")
         if (opts.get("getter") or opts.get("setter")) and kind not in ("get", "set"):
             raise FibrinError("a property needs an instance receiver")
+        if opts.get("overload") and (kind != "function" or not opts.get("borrow")):
+            raise FibrinError("overload requires a borrowed module function")
+        if ("shape" in opts or "rank" in opts) and not opts.get("borrow"):
+            raise FibrinError("shape and rank require @py(borrow)")
         args = self.parameters(sig.params, opts)
         result = self.resolve(sig.result, write=True)
         output_like = -1
@@ -1081,6 +1168,10 @@ class Interface:
                 )
             if not any(p.view for p in args):
                 raise FibrinError("borrow requires at least one numeric slice")
+            if shape := _shape(opts):
+                key = next(p for p in args if p.view)
+                key.shape = shape
+                key.layout = key.layout or "nd"
             value = self.mod.types[result]
             if value.kind == "Result":
                 value = self.mod.types[value.children[0]]
@@ -1129,11 +1220,20 @@ class Interface:
             output_like=output_like,
             services=services,
             providers=providers,
+            overload=opts.get("overload", False),
         )
         if kind in ("get", "set"):
             self.add_property(fn)
         else:
-            if kind != "init":
+            if fn.overload:
+                group = self.overloads.setdefault(name, [])
+                if group:
+                    _check_overload(self.mod, group, fn)
+                else:
+                    self.reserve(name, owner)
+                    fn.overloads = group
+                group.append(len(self.mod.functions))
+            elif kind != "init":
                 self.reserve(name, owner)
             self.mod.functions.append(fn)
 
@@ -1243,6 +1343,9 @@ class Interface:
                         fields.append({"name": f"{member['name']}.{key}", "ty": ty})
                 structs[symbol] = fields
                 self.private_types[symbol] = variants
+        for name, group in self.overloads.items():
+            if len(group) < 2:
+                raise FibrinError(f"{name} needs at least two @py(overload) implementations")
         self.trace_fields(structs)
         if not (self.mod.functions or self.mod.classes or self.mod.exceptions):
             raise FibrinError(f"no public bindings found in namespace {self.mod.namespace}")

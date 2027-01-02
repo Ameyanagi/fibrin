@@ -171,11 +171,15 @@ FbRef fb_arg(uint64_t i);
 bool fb_provided(uint64_t i);
 FbRef fb_buffer(FbRef ref, bool writable);
 int fb_request(FbSpan *span, FbRef obj, bool write, const char *where);
+const char *fb_span_dtype(const FbSpan *span);
+FbRef fb_no_overload(const FbSpan *span, const char *expected);
+int fb_require_shape(const FbSpan *span, size_t rank, const int64_t *dims, const char *expected);
 bool fb_needs_output(size_t arg);
 FbRef fb_output(FbSpan *span, size_t arg, FbSpan *like, const char *dtype, const char *where);
 int fb_lend(FbSpan *spans, size_t index, const char *dtype, size_t alignment, bool nd, bool strided,
             FbLayout *layout);
 int fb_number(size_t arg, const char *dtype, FbNumber *out);
+int fb_check_f32(double value);
 void fb_return_loans(void);
 void fb_detach(void);
 void fb_attach(void);

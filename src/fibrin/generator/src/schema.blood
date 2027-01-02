@@ -28,6 +28,7 @@ pub struct Param {
     display: str
     view: str
     layout: str
+    shape: Vec<i64>
 }
 
 @derive(std.Json)
@@ -49,6 +50,8 @@ pub struct Function {
     output_like: i64
     services: Vec<str>
     providers: Vec<str>
+    overload: bool
+    overloads: Vec<u64>
 }
 
 @derive(std.Json)

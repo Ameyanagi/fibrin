@@ -1,0 +1,21 @@
+[build-system]
+requires = ["fibrin==0.2.0a1"]
+build-backend = "fibrin.backend"
+
+[project]
+name = "fibrin-stereo"
+version = "0.1.0"
+description = "Exact float32 and float64 dispatch for stereo buffers"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26"]
+
+[tool.fibrin]
+module-name = "stereo"
+namespace = "stereo"
+
+[tool.fibrin.verify.gain]
+reference = "tests/reference.py:gain"
+
+[tool.fibrin.verify.gain_into]
+reference = "tests/reference.py:gain_into"

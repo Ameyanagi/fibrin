@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import contextlib
 import ctypes
 import importlib
 import importlib.util
@@ -158,9 +159,26 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
         return value.toreadonly()
     if probe == "strided":
         return value[::-1]
-    if probe == "wrong-shape":
-        return value[:-1]
     code: Any = CODES[ty]
+    if probe in ("wrong-shape", "wrong-rank") or probe.startswith("wrong-axis-"):
+        shape = [1, 1] if value.ndim == 1 else [1]
+        if probe.startswith("wrong-axis-"):
+            axis = int(probe.rsplit("-", 1)[1])
+            shape = [1] * value.ndim
+            if value.shape[axis] == 1:
+                shape[axis] = 2
+        if numpy is not None:
+            return numpy.zeros(shape, dtype=CODES[ty])
+        return (
+            memoryview(array.array(CODES[ty], [0] * math.prod(shape))).cast("B").cast(code, shape)
+        )
+    if probe == "unsupported-dtype":
+        # No numeric slice accepts a boolean buffer, including overload groups.
+        if numpy is not None:
+            return numpy.zeros(value.shape, dtype="?")
+        if not value.nbytes:
+            return memoryview(array.array("b" if ty == "u8" else "B"))
+        return memoryview(bytearray(math.prod(value.shape))).cast("?", list(value.shape))
     if probe == "unaligned":
         data = bytearray(value.nbytes + 1)
         if ty == "py.Complex":
@@ -178,6 +196,10 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
             return numpy.ndarray(value.shape, dtype=code, buffer=raw, offset=32)
         return memoryview(raw)[2:].cast("B").cast(code, shape=value.shape)
     if probe == "wrong-dtype":
+        if not value.nbytes:
+            if numpy is not None:
+                return numpy.zeros(value.shape, dtype="?")
+            return memoryview(array.array("b" if ty == "u8" else "B"))
         if ty == "py.Complex":
             return numpy.zeros(value.shape, dtype="f8")
         wrong = {
@@ -197,11 +219,16 @@ def _invalid(value: Any, ty: str, probe: str, exports: list, numpy: Any) -> Any:
 
 
 class Wheel:
+    instance: Any = None
+
     def __init__(self, tree: str, name: str, arrays: str):
         sys.path.insert(0, tree)
         self.module = importlib.import_module(name)
         if not Path(self.module.__file__ or "").resolve().is_relative_to(Path(tree).resolve()):
             raise ImportError(f"{name} was loaded from outside the supplied wheel")
+        self._load_numpy(arrays)
+
+    def _load_numpy(self, arrays: str) -> None:
         self.numpy: Any = None
         if arrays and importlib.util.find_spec("numpy") is not None:
             self.numpy = importlib.import_module("numpy")
@@ -276,7 +303,10 @@ class Wheel:
             else:
                 positional.append(value)
         response: dict[str, Any] = {}
-        function = getattr(self.module, request["name"])
+        if request["mode"] == "construct":
+            self.instance = None
+        target = self.instance if request["mode"] == "method" else self.module
+        function = getattr(target, request["name"])
         try:
             result = function(*positional, **keywords)
         except BaseException as exc:
@@ -294,6 +324,13 @@ class Wheel:
                 },
             }
         else:
+            if request["mode"] == "construct":
+                self.instance = result
+                result = None
+            elif request.get("return_self"):
+                if result is not self.instance:
+                    response["problem"] = f"{request['name']} did not return the same object"
+                result = None
             if output_index >= 0:
                 if dest is not None and dest is not result:
                     response["problem"] = "out did not return the supplied object"
@@ -316,6 +353,11 @@ class Wheel:
                     response["problem"] = "py.Array result must have native, C-contiguous storage"
                 if any(self.numpy.shares_memory(result, source) for _, source in owned):
                     response["problem"] = "py.Array result shares memory with an input"
+        if "observe" in request and self.instance is not None:
+            response["state"] = {
+                name: _value(getattr(self.instance, name), spec)
+                for name, spec in request["observe"].items()
+            }
         for i, source in owned:
             if _value(source, params[i]) != [case[f"s{i}"], case[f"a{i}"]]:
                 response["problem"] = f"owned array changed input {params[i]['name']}"
@@ -353,8 +395,32 @@ class Wheel:
         return response
 
 
+class Reference(Wheel):
+    """Construct fresh, identical inputs without importing the native wheel."""
+
+    def __init__(self, path: str, symbol: str, arrays: str):
+        self._load_numpy(arrays)
+        spec = importlib.util.spec_from_file_location("_fibrin_reference", path)
+        if not spec:
+            raise ImportError(f"cannot load {path}")
+        self.module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = self.module
+        sys.path.insert(0, str(Path(path).parent))
+        # Read the selected source even after rapid edits with identical file size.
+        exec(compile(Path(path).read_bytes(), path, "exec"), self.module.__dict__)
+        if not callable(getattr(self.module, symbol, None)):
+            raise TypeError(f"{path}:{symbol} is not callable")
+
+
 def main() -> None:
-    target = Oracle(sys.argv[2]) if sys.argv[1] == "oracle" else Wheel(*sys.argv[2:5])
+    target: Oracle | Wheel
+    with contextlib.redirect_stdout(sys.stderr):
+        if sys.argv[1] == "oracle":
+            target = Oracle(sys.argv[2])
+        elif sys.argv[1] == "reference":
+            target = Reference(*sys.argv[2:5])
+        else:
+            target = Wheel(*sys.argv[2:5])
     if sys.platform.startswith("linux"):
         import resource
 
@@ -369,7 +435,8 @@ def main() -> None:
     print("ready", flush=True)
     for line in sys.stdin:
         try:
-            reply = target(json.loads(line))
+            with contextlib.redirect_stdout(sys.stderr):
+                reply = target(json.loads(line))
             print(json.dumps({"data": reply}, allow_nan=False), flush=True)
         except Exception as exc:
             print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), flush=True)

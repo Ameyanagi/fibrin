@@ -301,6 +301,14 @@ def source_files(p: Project) -> list[Path]:
     """All project inputs that must survive a source distribution round trip."""
     paths = {p.root / "pyproject.toml", *p.sources, *p.python_files}
     paths.update(Layout.resolve(p).inputs)
+    for check in p.verify:
+        if not check.reference:
+            continue
+        reference = check.source(p.root)
+        if reference.is_file():
+            paths.add(reference)
+    regressions = contained(p.root, Path("tests/fibrin"))
+    paths.update(path for path in regressions.glob("*.json") if path.is_file())
     md = p.metadata
     if md.readme and md.readme.file:
         paths.add(md.readme.file)

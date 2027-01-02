@@ -111,14 +111,34 @@ priv fn box_scalar(ty: str) -> str {
     "PyFloat_FromDouble(result)"
 }
 
-fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
+fn element_name(ty: str) -> str {
+    if ty == "py.Complex" { return "complex128" }
+    if ty.starts_with("i") { return "int${ty[1..]}" }
+    if ty.starts_with("u") { return "uint${ty[1..]}" }
+    "float${ty[1..]}"
+}
+
+// __float__ and __index__ may run arbitrary Python. Convert once, before
+// requesting any exports. The selected kernel checks its own f32 range.
+priv fn emit_scalars(m: Module, f: Function, mut out: str) {
+    for i in 0..f.args.len() {
+        let p = f.args[i]
+        if !p.view.is_empty() { continue }
+        let ty = m.types[p.ty].blood
+        let code = if f.overload && ty == "f32" { "f8" } else { format_code(ty) }
+        let have = ""
+        if !p.fallback.is_empty() {
+            out.push("    bool have$i = fb_provided($i);\n")
+            have = "have$i && "
+        }
+        out.push("    FbNumber a$i = {0};\n")
+        out.push("    if (${have}fb_number($i, \"$code\", &a$i) < 0) return 0;\n")
+    }
+}
+
+priv fn emit_kernel_call(m: Module, f: Function, index: u64, mut out: str) {
     let ret = kernel_type(m, f)
     let args = ""
-    let views = 0u64
-    for p in f.args { if !p.view.is_empty() { views += 1 } }
-    out.push("static FbRef borrow_$index(void) {\n    FbSpan views[$views];\n")
-    // __float__ and __index__ may run arbitrary Python. Finish every scalar
-    // conversion before requesting any exports, regardless of argument order.
     let loans = ""
     let checks = ""
     let like = 0u64
@@ -136,7 +156,7 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
                 // all spans after the output export, just as for supplied out.
                 loans.push("    if (fb_needs_output($i)) {\n$checks    }\n")
                 loans.push("    FbRef output = fb_output(&views[$j], $i, &views[$like], \"$dtype\", $where_name);\n    if (!output) return 0;\n")
-            } else {
+            } else if !f.overload || j != 0 {
                 loans.push("    if (fb_request(&views[$j], fb_arg($i), $write, $where_name) < 0) return 0;\n")
             }
             append_arg(mut args, "views[$j].data, views[$j].count")
@@ -149,18 +169,24 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
             let strided = p.layout == "view"
             let nd = !p.layout.is_empty()
             checks.push("    if (fb_lend(views, $j, \"$dtype\", _Alignof(${c_scalar(p.view)}), $nd, $strided, $layout) < 0) return 0;\n")
+            if !p.shape.is_empty() {
+                let dims = ""
+                let label = ""
+                for dim in p.shape {
+                    append_arg(mut dims, "$dim")
+                    append_arg(mut label, if dim < 0 { "*" } else { "$dim" })
+                }
+                checks.push("    static const int64_t dims$j[] = {$dims};\n")
+                checks.push("    if (fb_require_shape(&views[$j], ${p.shape.len()}, dims$j, \"($label)\") < 0) return 0;\n")
+            }
             j += 1
         } else {
             let ty = m.types[p.ty].blood
             let code = format_code(ty)
-            let have = ""
-            if !p.fallback.is_empty() {
-                out.push("    bool have$i = fb_provided($i);\n")
-                append_arg(mut args, "have$i")
-                have = "have$i && "
+            if !p.fallback.is_empty() { append_arg(mut args, "have$i") }
+            if f.overload && ty == "f32" {
+                out.push("    if (fb_check_f32(a$i.f) < 0) return 0;\n")
             }
-            out.push("    FbNumber a$i = {0};\n")
-            out.push("    if (${have}fb_number($i, \"$code\", &a$i) < 0) return 0;\n")
             if ty == "py.Complex" { append_arg(mut args, "a$i.c.real, a$i.c.imag") }
             else { append_arg(mut args, "(${c_scalar(ty)})a$i.${code[0..1]}") }
         }
@@ -185,6 +211,38 @@ fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
     if fallible {
         out.push("    if (error) { fb_return_loans(); return fb_kernel_raise(error); }\n")
     }
-    if f.output_like >= 0 { out.push("    return output;\n}\n") }
-    else { out.push("    return fb_keep(${box_scalar(ret)});\n}\n") }
+    if f.output_like >= 0 { out.push("    return output;\n") }
+    else { out.push("    return fb_keep(${box_scalar(ret)});\n") }
+}
+
+fn emit_borrowed_call(m: Module, f: Function, index: u64, mut out: str) {
+    let views = 0u64
+    let key = 0u64
+    for i in 0..f.args.len() {
+        if f.args[i].view.is_empty() { continue }
+        if views == 0 { key = i }
+        views += 1
+    }
+    out.push("static FbRef borrow_$index(void) {\n    FbSpan views[$views];\n")
+    emit_scalars(m, f, mut out)
+    if !f.overload {
+        emit_kernel_call(m, f, index, mut out)
+    } else {
+        let p = f.args[key]
+        let where_name = c_string("${f.name}(${p.name})")
+        let write = p.mode == "mut"
+        out.push("    if (fb_request(&views[0], fb_arg($key), $write, $where_name) < 0) return 0;\n")
+        out.push("    const char *dtype = fb_span_dtype(&views[0]);\n")
+        let supported = ""
+        for i in f.overloads {
+            let variant = m.functions[i]
+            let ty = variant.args[key].view
+            append_arg(mut supported, element_name(ty))
+            out.push("    if (strcmp(dtype, \"${format_code(ty)}\") == 0) {\n")
+            emit_kernel_call(m, variant, i, mut out)
+            out.push("    }\n")
+        }
+        out.push("    return fb_no_overload(&views[0], ${c_string(supported)});\n")
+    }
+    out.push("}\n")
 }

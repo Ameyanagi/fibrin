@@ -31,6 +31,8 @@ def _raises(m: Module, f: Function) -> Iterator[str]:
         yield "BufferError\n    A buffer has an incompatible layout or overlaps writable storage."
         if f.output_like >= 0:
             yield "ValueError\n    The output shape must match the input."
+        if any(p.shape for p in f.args):
+            yield "ValueError\n    The input rank or a fixed dimension does not match."
     for failure in [*f.failures, *_results(m, f.result)]:
         if failure == "py.Error":
             yield "BaseException\n    Propagates the exception raised by Python or the binding."
@@ -58,12 +60,16 @@ def _raises(m: Module, f: Function) -> Iterator[str]:
 
 def _parameters(m: Module, f: Function) -> Iterator[str]:
     for i, arg in enumerate(f.args):
+        parameters = [m.functions[index].args[i] for index in f.overloads] or [arg]
         item = m.types[arg.ty]
         if arg.view:
             rank = "any rank" if arg.layout else "one-dimensional"
+            if arg.shape:
+                rank = "shape (" + ", ".join("*" if n < 0 else str(n) for n in arg.shape) + ")"
             access = "writable" if arg.mode == "mut" else "read-only access"
             order = "strided" if arg.layout == "view" else "C-contiguous"
-            info = f"{_ARRAY_DTYPES[arg.view]} buffer, {rank}, {order}, {access}"
+            dtypes = " or ".join(dict.fromkeys(_ARRAY_DTYPES[p.view] for p in parameters))
+            info = f"{dtypes} buffer, {rank}, {order}, {access}"
             info += "\n    Native byte order and aligned storage. Borrowed without copying."
             if f.output_like >= 0 and i == len(f.args) - 1:
                 info += f"\n    Optional. Same shape as {f.args[f.output_like].name}. Omit to allocate a NumPy array."
@@ -76,7 +82,10 @@ def _parameters(m: Module, f: Function) -> Iterator[str]:
         else:
             info = item.hint.replace("_abc.", "").replace("_pathlib.", "")
             if item.blood in _ARRAY_DTYPES and info != "bool":
-                info += f" ({_ARRAY_DTYPES[item.blood]})"
+                dtypes = " or ".join(
+                    dict.fromkeys(_ARRAY_DTYPES[m.types[p.ty].blood] for p in parameters)
+                )
+                info += f" ({dtypes})"
         yield f"{arg.name}  {info}"
 
 
@@ -96,9 +105,15 @@ def describe(m: Module) -> None:
             mode = "read/write" if writable else "read-only"
             f.doc = (f.doc + "\n\n" + f"{m.types[f.result].hint} ({mode})").strip()
             continue
-        failures = list(dict.fromkeys(_raises(m, f)))
+        variants = [m.functions[i] for i in f.overloads] or [f]
+        failures = list(
+            dict.fromkeys(error for variant in variants for error in _raises(m, variant))
+        )
         buffers = f.borrow or any(m.types[p.ty].kind in {"py.Buffer", "py.Array"} for p in f.args)
         sections = [f.doc] if f.doc else []
+        if f.overloads:
+            key = next(p.name for p in f.args if p.view)
+            sections.append(f"Selected by the exact dtype of {key}. No buffer casts.")
         if (buffers or failures or not f.doc) and f.args and f.receiver != "record":
             sections.append("Parameters\n----------\n" + "\n".join(_parameters(m, f)))
         if (
@@ -112,8 +127,13 @@ def describe(m: Module) -> None:
         elif f.kind in ("function", "method", "static", "classmethod") and (
             buffers or failures or not f.doc
         ):
-            hint = (
-                m.types[f.result].hint.replace("_npt.", "numpy.typing.").replace("_np.", "numpy.")
+            hint = " or ".join(
+                dict.fromkeys(
+                    m.types[variant.result]
+                    .hint.replace("_npt.", "numpy.typing.")
+                    .replace("_np.", "numpy.")
+                    for variant in variants
+                )
             )
             sections.append("Returns\n-------\n" + hint)
         if failures:

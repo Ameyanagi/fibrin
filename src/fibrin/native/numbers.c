@@ -100,13 +100,17 @@ FB_NARROW(u8, uint8_t, uint64_t, read_u64, v <= UINT8_MAX)
 FB_NARROW(u16, uint16_t, uint64_t, read_u64, v <= UINT16_MAX)
 FB_NARROW(u32, uint32_t, uint64_t, read_u64, v <= UINT32_MAX)
 
-static int read_f32(PyObject *o, float *out) {
-    double v;
-    if (read_f64(o, &v) < 0) return -1;
+int fb_check_f32(double v) {
     if (isfinite(v) && fabs(v) > FLT_MAX) {
         PyErr_SetString(PyExc_OverflowError, "float outside f32 range");
         return -1;
     }
+    return 0;
+}
+
+static int read_f32(PyObject *o, float *out) {
+    double v;
+    if (read_f64(o, &v) < 0 || fb_check_f32(v) < 0) return -1;
     *out = (float)v;
     return 0;
 }

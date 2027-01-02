@@ -143,7 +143,7 @@ def _exception(b: Binding, outcome: list[str]) -> tuple[str, str, dict]:
     return fn.error or "RuntimeError", message, {}
 
 
-def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
+def compare(b: Binding, expected: dict, got: dict, module: str | None) -> str | None:
     if "problem" in got:
         return str(got["problem"])
     err = got.get("error", {})
@@ -183,8 +183,13 @@ def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
         exc = b.failures[reply[1]].exception
         if name != err.get("name"):
             return f"expected {name}, got {err.get('name', 'a return value')}"
-        if exc and not b.fn.error and (exc.base not in err["bases"] or err["module"] != module):
-            return f"expected {module}.{name} derived from {exc.base}, got {err!r}"
+        if (
+            exc
+            and not b.fn.error
+            and (exc.base not in err["bases"] or (module and err["module"] != module))
+        ):
+            qualified = f"{module}.{name}" if module else name
+            return f"expected {qualified} derived from {exc.base}, got {err!r}"
         if name == "KeyError" or (exc and not b.fn.error and exc.base == "KeyError"):
             message = str(KeyError(message))
         if message != err.get("message"):
@@ -197,6 +202,16 @@ def compare(b: Binding, expected: dict, got: dict, module: str) -> str | None:
                 return f"{name}.{field} expected {value!r}, got {actual!r}"
         return None
     value = json.loads(reply[1])
+    if (
+        b.fn.kind == "method"
+        and b.fn.name == "__next__"
+        and b.result.kind == "option"
+        and not b.returns_result
+        and value is None
+    ):
+        if err.get("name") != "StopIteration":
+            return f"expected StopIteration, got {err.get('name', 'a return value')}"
+        return None
     if b.result.kind == "array":
         value = list(map(json.loads, value))
         shape, items = value

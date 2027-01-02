@@ -14,7 +14,11 @@ def sample():
     return {
         "host": "test",
         "median_ns": dict.fromkeys(
-            compare.BULK | {"positional", "keyword", "borrowed_16", "strided_read"}, 100.0
+            compare.BULK
+            | compare.KERNELS
+            | compare.SNAPSHOTS
+            | {"positional", "keyword", "borrowed_16", "strided_read"},
+            100.0,
         ),
         "peak_growth_mib": dict.fromkeys(compare.MEMORY_LIMITS, 1.0),
     }
@@ -53,3 +57,21 @@ def test_missing_or_nonfinite_results_cannot_pass():
     invalid["peak_growth_mib"]["history_1m"] = float("nan")
     with pytest.raises(ValueError, match="invalid history_1m"):
         compare.summarize([], [invalid])
+
+
+def test_dispatch_and_snapshot_costs_with_an_older_baseline():
+    old = sample()
+    for name in compare.KERNELS | compare.SNAPSHOTS:
+        del old["median_ns"][name]
+    head = sample()
+    head["median_ns"]["dispatch_f4_960"] = 107.0
+    head["peak_growth_mib"]["split_1m"] = 7.6
+    head["peak_growth_mib"]["dispatch_f4_1m"] = 3.8
+    report, errors = compare.summarize([old], [head])
+    assert "| float32 | 960 | 100.0 | 107.0 | +7.0 |" in report
+    assert len(errors) == 2
+    assert any("split_1m" in error for error in errors)
+    assert any("dispatch_f4_1m" in error for error in errors)
+    del head["median_ns"]["dispatch_f4_960"]
+    with pytest.raises(ValueError, match="dispatch_f4_960"):
+        compare.summarize([old], [head])

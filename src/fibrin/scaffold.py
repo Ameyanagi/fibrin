@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
+from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
@@ -28,10 +30,59 @@ def build_requirement() -> str:
     return f"fibrin=={__version__}"
 
 
-def create(path: Path, *, name: str | None = None, mixed: bool = False, init: bool = False) -> Path:
+@dataclass(frozen=True)
+class Scaffold:
+    path: Path
+    module: str
+    files: dict[str, str]
+
+    def write(self) -> Path:
+        for filename, text in self.files.items():
+            dest = self.path / filename
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            with dest.open("x", encoding="utf-8") as out:
+                out.write(text)
+        return self.path
+
+
+def plan(
+    path: Path,
+    *,
+    name: str | None = None,
+    mixed: bool = False,
+    init: bool = False,
+    native_dir: Path | None = None,
+) -> Scaffold:
     path = path.resolve()
     if path.exists() and (not path.is_dir() or not init):
         raise FibrinError(f"{path} already exists. Use 'fibrin init' inside an existing directory")
+    config = path / "pyproject.toml"
+    if init and config.exists():
+        contained(path, Path("pyproject.toml"))
+        try:
+            metadata = tomllib.loads(config.read_text("utf-8"))
+        except (UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise FibrinError(f"{config}: {exc}") from exc
+        project = metadata.get("project", {})
+        tool, backend = metadata.get("tool", {}), metadata.get("build-system", {})
+        if not all(isinstance(t, dict) for t in (project, tool, backend)):
+            raise FibrinError(f"invalid project metadata in {config}")
+        if "fibrin" in tool or backend.get("build-backend") == "fibrin.backend":
+            raise FibrinError(f"already a Fibrin project, refusing to replace {config}")
+        host = project.get("name", path.name)
+        if not isinstance(host, str):
+            raise FibrinError("expected a string for project.name")
+        name = name or f"{host}-native"
+        dest = contained(path, native_dir or Path("native"))
+        if dest == path or dest.resolve() != dest or dest.is_symlink() or dest.exists():
+            raise FibrinError(
+                f"choose an unused project subdirectory with --native-dir, got {dest}"
+            )
+        if any(parent.exists() and not parent.is_dir() for parent in dest.parents):
+            raise FibrinError(f"expected a directory above {dest}")
+        path = dest
+    elif native_dir is not None:
+        raise FibrinError("--native-dir requires an existing Python project with pyproject.toml")
     name = name or path.name
     try:
         package = identifier(
@@ -122,9 +173,8 @@ class AddTests(unittest.TestCase):
         dest = contained(path, Path(filename))
         if not dest.exists() and not dest.is_symlink():
             entries[filename] = data
-    for filename, text in entries.items():
-        dest = path / filename
-        dest.parent.mkdir(exist_ok=True, parents=True)
-        with dest.open("x", encoding="utf-8") as out:
-            out.write(text)
-    return path
+    return Scaffold(path, module, entries)
+
+
+def create(path: Path, *, name: str | None = None, mixed: bool = False, init: bool = False) -> Path:
+    return plan(path, name=name, mixed=mixed, init=init).write()

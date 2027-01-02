@@ -2,6 +2,10 @@
 
 ## Choose an interface
 
+Run [`fibrin inspect`](inspection.md) on your project to locate array copies,
+output allocations, collection conversions and receiver snapshots before
+timing the actual workload.
+
 | Input or operation | Starting point | What it costs |
 | --- | --- | --- |
 | A Python iterable of numbers | `Vec<i64>` or another numeric vector | Fibrin reads up to 128 items at a time into owned storage. It can index built-in tuples and, on GIL-only builds, built-in lists directly. Numeric list results use a preallocated Python list. |
@@ -29,6 +33,24 @@ The [runner](../benchmarks/run.py) builds optimized wheels, unpacks them in a te
 
 The `fails_success`, `result_success` and `kernel_success` cases measure successful calls with a declared failure, a returned `Result` and a borrowed slice. Their `_raise` counterparts include constructing and catching an `InputError`. The benchmark enables [rich errors](errors.md#enable-rich-errors) with one signed integer detail. Build a second wheel with `rich-errors = false` in the benchmark project to measure the same calls with message-only exceptions.
 
+### Measure dispatch and receiver snapshots
+
+The `--arrays` run compares `direct_f4_*` and `dispatch_f4_*` on the same
+contiguous float32 blocks. The `f8` cases use float64. Both paths call the
+same Blood loops. The suffix counts elements, so 960 means 480 stereo
+frames. `numpy_f4_*` measures NumPy's in-place multiply. `convert_f4_*`
+includes conversion into a reusable float64 block, the double-precision
+kernel and copying the result back. Compare these measurements before
+choosing a kernel for a workload.
+
+The `snapshot_*` cases read one value and advance a cursor in an object
+that also owns a vector. `split_*` performs the same operation with a
+small mutable cursor and a separate immutable `Series`. Increasing the
+vector from 960 to 1,000,000 elements exposes the cost of cloning it on
+every update. Keeping large read-only state separate avoids the clone
+while retaining the [failure semantics](classes.md#snapshots-and-failures).
+For real signal processing, also consider doing a whole block per call.
+
 To compare two versions, build this same benchmark with each version and pass the corresponding wheel to the runner. The second command accepts an existing wheel even when the current checkout has changed.
 
 ```sh
@@ -49,6 +71,14 @@ python benchmarks/compare.py --base build/base --head build/head --output build/
 ```
 
 Pull requests run both sets on the same Linux machine. Each of three rounds alternates which version runs first. CI uses the median of the paired time ratios. It flags more than 1.5× for bulk operations and 2× for small calls. These generous limits allow for shared-runner noise. Every build also checks peak growth, including a 4 MiB limit on borrowing and output reuse. Copying one million doubles would require about 7.6 MiB.
+
+The dispatch table compares two calls in the candidate wheel even if the
+baseline predates overloads. The final column is the median of each round's
+dispatch time minus the time for the direct call. Small differences in either
+direction can be measurement noise. The peak-memory tests allow 2 MiB for a
+million float32 elements and 4 MiB for a million float64 elements. These
+limits are smaller than a full copy. The cursor comparison measures one
+read after constructing the receiver and filling its data.
 
 ## Stereo array measurements
 
