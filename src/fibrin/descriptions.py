@@ -38,7 +38,10 @@ def _raises(m: Module, f: Function) -> Iterator[str]:
         mapped = next((e for e in m.exceptions if e.symbol == failure), None)
         if not mapped:
             default = _STANDARD.get(failure, "RuntimeError") if m.rich_errors else "RuntimeError"
-            yield f.error or default
+            if default == "OSError" and not f.error:
+                yield "OSError or a subclass\n    Inspect errno, strerror and filename when available."
+            else:
+                yield f.error or default
             continue
         name = f.error or mapped.name
         if name == mapped.name:
@@ -46,11 +49,10 @@ def _raises(m: Module, f: Function) -> Iterator[str]:
         if m.rich_errors and mapped.details and not f.error:
             name += "\n    Attributes include " + ", ".join(d.name for d in mapped.details) + "."
         if m.rich_errors and mapped.variants and not f.error:
-            name += (
-                "\n    Catch "
-                + " or ".join(f"{mapped.name}.{v.alias}" for v in mapped.variants)
-                + "."
-            )
+            for variant in mapped.variants:
+                name += f"\n    {mapped.name}.{variant.alias}"
+                if variant.details:
+                    name += " with " + ", ".join(d.name for d in variant.details)
         yield name
 
 
@@ -64,7 +66,7 @@ def _parameters(m: Module, f: Function) -> Iterator[str]:
             info = f"{_ARRAY_DTYPES[arg.view]} buffer, {rank}, {order}, {access}"
             info += "\n    Native byte order and aligned storage. Borrowed without copying."
             if f.output_like >= 0 and i == len(f.args) - 1:
-                info += f"\n    Optional. Matches {f.args[f.output_like].name}. Omit to allocate a NumPy array."
+                info += f"\n    Optional. Same shape as {f.args[f.output_like].name}. Omit to allocate a NumPy array."
             elif arg.mode == "mut":
                 info += " Modified in place."
         elif item.kind == "py.Array":
@@ -82,6 +84,9 @@ def describe(m: Module) -> None:
     """Keep authored prose and CPython text signatures intact."""
     for f in m.functions:
         if f.kind in {"const", "init", "set", "write_field", "record"}:
+            continue
+        if f.kind == "method" and f.name in ("__repr__", "__str__") and not f.failures:
+            # A generic "Returns str" adds nothing to these built-in methods.
             continue
         if f.kind in {"get", "read_field"}:
             writable = any(

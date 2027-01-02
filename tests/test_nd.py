@@ -138,7 +138,9 @@ def test_help_contracts_preserve_signatures(arrays, rich):
         assert "InputError (ValueError)" in fn.__doc__ and "code" in fn.__doc__
     assert "IndexError" in rich.first_override.__doc__
     assert "Attributes include code" not in rich.first_override.__doc__
-    assert "LookupIssue.Expired" in rich.lookup.__doc__
+    assert "LookupIssue.Expired with id, temporary" in rich.lookup.__doc__
+    assert "errno, strerror and filename" in rich.read_sample.__doc__
+    assert "errno" not in rich.override_io.__doc__
     assert "secret" not in rich.details.__doc__
     assert "internal" not in rich.details.__doc__
     assert "strided" in arrays.read_matrix.__doc__
