@@ -20,7 +20,7 @@ from .doctor import doctor
 from .embedding import embed, script_project
 from .errors import FibrinError
 from .project import Project, cache_dir
-from .scaffold import create
+from .scaffold import plan as scaffold
 from .testing import test_wheel
 from .toolchain import Target, run
 
@@ -50,12 +50,34 @@ def parser() -> argparse.ArgumentParser:
         p = commands.add_parser(cmd, help=help_)
         if cmd == "init":
             p.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+            p.add_argument(
+                "--native-dir",
+                type=Path,
+                help="companion directory in a Python project (default: native)",
+            )
         else:
             p.add_argument("path", type=Path)
+        p.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="show files, metadata and import path without writing",
+        )
         p.add_argument("--name", help="distribution name (defaults to the directory name)")
         p.add_argument(
             "--mixed", action="store_true", help="include a Python package around the native module"
         )
+
+    ci = commands.add_parser(
+        "generate-ci", help="generate a GitHub Actions workflow for an extension"
+    )
+    ci.add_argument("path", type=Path, nargs="?", default=Path.cwd())
+    location = ci.add_mutually_exclusive_group()
+    location.add_argument("-o", "--out", type=Path, help="write a new workflow file")
+    location.add_argument("--stdout", action="store_true", help="preview the workflow")
+    ci.add_argument(
+        "--publish", action="store_true", help="include an opt-in tagged release to PyPI"
+    )
+    ci.add_argument("--no-bindings", action="store_true", help="use explicit suites only")
 
     for cmd, help_ in (
         ("build", "build a wheel"),
@@ -336,8 +358,32 @@ def _publish(opts: argparse.Namespace, artifacts: list[Path]) -> int:
 def dispatch(opts: argparse.Namespace, extra: list[str]) -> int:
     cmd = opts.cmd
     if cmd in ("new", "init"):
-        dest = create(opts.path, name=opts.name, mixed=opts.mixed, init=cmd == "init")
-        print(f"Created {dest}\nRun 'fibrin verify' inside this directory.")
+        layout = scaffold(
+            opts.path,
+            name=opts.name,
+            mixed=opts.mixed,
+            init=cmd == "init",
+            native_dir=getattr(opts, "native_dir", None),
+        )
+        if opts.dry_run:
+            print(f"Would create {layout.path} (import {layout.module})")
+            for name in layout.files:
+                print(f"  {name}")
+            print(layout.files["pyproject.toml"], end="")
+        else:
+            dest = layout.write()
+            print(f"Created {dest}\nRun 'fibrin verify --bindings' inside this directory.")
+            print(f"Then run 'fibrin develop' and import {layout.module}.")
+        return 0
+    if cmd == "generate-ci":
+        from .ci import generate_ci
+
+        print(
+            generate_ci(
+                Project.load(opts.path), opts.out, opts.stdout, opts.publish, not opts.no_bindings
+            ),
+            end="",
+        )
         return 0
     if cmd == "sdist":
         project = Project.load(opts.path)

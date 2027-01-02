@@ -17,6 +17,56 @@ The build backend is `fibrin.backend`. The generated `[build-system]` table pins
 
 `fibrin new` leaves the license of your project up to you. Set `project.license` and `project.license-files` in your own `pyproject.toml` when you choose one. The Fibrin runtime embedded in an extension is available under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE).
 
+## Add Blood to an existing Python project
+
+Run these commands beside the project's `pyproject.toml`. For a package named
+`soundkit`, the preview shows the new files, build requirements and import path.
+
+```sh
+fibrin init --dry-run
+fibrin init
+fibrin verify native --bindings
+fibrin develop native
+python -c 'from soundkit_native import add; print(add(19, 23))'
+```
+
+Fibrin creates a separate `native/` project named `soundkit-native`. Your
+original build backend, dependencies and Python sources stay unchanged.
+Install the companion in each development environment. To distribute it,
+build its wheel separately and declare it as a dependency in the parent
+package when ready.
+
+Choose a different location with `--native-dir extensions/audio` or a
+distribution name with `--name`. Fibrin refuses to reuse an existing
+companion directory. In a directory without a `pyproject.toml`, `init`
+creates the project in place. Both `init` and `new` accept `--dry-run`.
+
+## Generate a GitHub Actions workflow
+
+```sh
+fibrin generate-ci native --stdout
+fibrin generate-ci native
+```
+
+Omit `native` for a project in the current directory. The command writes
+`.github/workflows/fibrin.yml` at the nearest Git root or at the project
+root outside Git. Use `--out` for a different filename. Existing files
+are protected.
+
+The workflow installs the pinned Blood toolchain, builds a Linux wheel in
+isolation from an sdist, checks metadata and stable ABI use, imports the
+wheel in a clean environment and runs `fibrin verify --release --bindings`.
+It uploads nothing by default. Use `--no-bindings` for extensions that need
+handwritten tests only. Review extra test packages, system libraries and
+other platform requirements before committing. Isolated builds require
+a resolvable Fibrin pin. During development you can supply your own wheel
+directory via `PIP_FIND_LINKS`.
+
+Only `--publish` adds a release job. It requests a portable Linux wheel,
+checks the `v<project.version>` tag and sends the tested wheel and sdist
+to PyPI using a separate trusted publishing job. Configure the `pypi`
+environment and PyPI trusted publisher before pushing a release tag.
+
 ## Add a Python package
 
 ```sh
